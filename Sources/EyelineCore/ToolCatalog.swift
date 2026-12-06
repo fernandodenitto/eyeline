@@ -188,6 +188,10 @@ public enum ToolCatalog {
                 "include_all_markdown": bool("List every Markdown/text file in the folder, not only notes.md."),
                 "include_unspoken_sections": bool("Show \"Resources\" and what follows it in the prompter."),
                 "global_shortcuts": bool("Enable the global keyboard shortcuts."),
+                "pacing_mode": string("What drives the scrolling: \"timed\" (steady words per minute), \"voice\" (follows the words the reader says, recognised on this Mac) or \"voice_level\" (scrolls at the set speed while the reader is speaking, holds on silence). The voice modes use the microphone while playing; the first time, macOS asks the user for permission, and if it is refused the mode stays \"timed\". get_state reports the outcome under \"voice\".", oneOf: ["timed", "voice", "voice_level"]),
+                "voice_locale": string("Language the reader speaks, as a BCP 47 tag such as \"en-US\". Must be one get_state lists under voice.locales.", nonEmpty: true),
+                "microphone": string("Name or UID of the input device to listen to, as listed by get_state under voice.microphones; \"default\" follows the system input."),
+                "voice_sensitivity": number("How easily sound counts as speech, from 0 (only loud speech) to 1 (quiet speech too).", 0...1),
             ])),
 
         // Library and content

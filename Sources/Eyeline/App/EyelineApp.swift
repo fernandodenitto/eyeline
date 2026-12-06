@@ -47,6 +47,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 AppModel.shared.openSettingsAction?()
             }
         }
+        // `--tall`: a main window tall enough to show the whole inspector in one capture.
+        if arguments.contains("--tall") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                guard let window = NSApp.windows.first(where: { $0.canBecomeMain && $0.isVisible }),
+                      let screen = window.screen ?? NSScreen.main else { return }
+                var frame = window.frame
+                frame.size.height = screen.visibleFrame.height
+                frame.origin.y = screen.visibleFrame.minY
+                window.setFrame(frame, display: true)
+            }
+        }
         // The menu bar popover cannot be opened from code, so this shows its content in a
         // plain window instead.
         if arguments.contains("--preview-menu-bar") {
@@ -167,6 +178,12 @@ struct EyelineCommands: Commands {
                 Text("Full Screen").tag(PrompterMode.fullScreen).keyboardShortcut("3")
             }
             .pickerStyle(.inline)
+            Picker("Pacing", selection: $model.prefs.pacingMode) {
+                ForEach(PacingMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.inline)
             Toggle("Mirror Text", isOn: $model.prefs.mirror)
             Toggle("Pause at Cues", isOn: $model.prefs.pauseAtCues)
             Toggle("Click-Through", isOn: $model.prefs.clickThrough)
@@ -240,6 +257,17 @@ struct MenuBarRemote: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .accessibilityLabel("Prompter mode")
+                HStack(spacing: 8) {
+                    Picker("Pacing", selection: $model.prefs.pacingMode) {
+                        ForEach(PacingMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .accessibilityLabel("Pacing")
+                    VoiceBadge(model: model, voice: model.voice)
+                }
                 HStack(spacing: 8) {
                     Button(model.prompterVisible ? "Hide Prompter" : "Show Prompter") { model.togglePrompter() }
                         .buttonStyle(.glass)

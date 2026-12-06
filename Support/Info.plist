@@ -20,6 +20,10 @@
 	<string>__VERSION__</string>
 	<key>CFBundleVersion</key>
 	<string>__BUILD__</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Eyeline listens to your voice so the prompter can follow what you say. Audio is processed on this Mac and is never recorded or sent anywhere.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Eyeline recognises your speech on this Mac to keep the script in step with you. Nothing is sent to Apple or anyone else.</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<key>LSApplicationCategoryType</key>

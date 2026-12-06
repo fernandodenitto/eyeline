@@ -55,6 +55,52 @@ struct ElapsedLabel: View {
     }
 }
 
+/// The small microphone mark in the prompter's status row: what voice pacing is doing.
+/// Nothing at all in Timed mode.
+struct VoiceIndicator: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var voice: VoiceController
+    var showsLabel = true
+
+    var body: some View {
+        if model.prefs.pacingMode != .timed {
+            let failed = voice.problem != nil && voice.state == .off
+            HStack(spacing: 3) {
+                Image(systemName: failed ? "exclamationmark.triangle.fill" : voice.state.symbol)
+                    .font(.system(size: 9, weight: .bold))
+                if showsLabel, voice.state != .off || failed {
+                    Text(failed ? "Voice unavailable" : shortLabel)
+                }
+            }
+            .foregroundStyle(failed ? Color.yellow : color)
+            .help(voice.problem ?? voice.state.label)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(voice.problem ?? voice.state.label)
+        }
+    }
+
+    private var shortLabel: String {
+        switch voice.state {
+        case .off: ""
+        case .starting: "Starting"
+        case .listening: "Listening"
+        case .following: "Following"
+        case .offScript: "Off script"
+        case .level: "Voice level"
+        }
+    }
+
+    private var color: Color {
+        switch voice.state {
+        case .off: .white.opacity(0.35)
+        case .starting, .listening: .white.opacity(0.6)
+        case .following: Theme.recorded
+        case .offScript: Theme.amber
+        case .level: Theme.sky
+        }
+    }
+}
+
 struct RemainingLabel: View {
     let status: PrompterStatus
 
@@ -153,6 +199,7 @@ struct PanelSurface: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 ElapsedLabel(status: status, target: model.document.metadata.targetSeconds)
+                VoiceIndicator(model: model, voice: model.voice)
                 Spacer(minLength: 8)
                 NextCueLabel(status: status, resumeHint: model.prefs.combo(for: .playPause)?.display)
                 Spacer(minLength: 8)
@@ -293,6 +340,12 @@ struct ControlStrip: View {
                 Menu {
                     Picker("Mode", selection: $model.prefs.mode) {
                         ForEach(PrompterMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    Picker("Pacing", selection: $model.prefs.pacingMode) {
+                        ForEach(PacingMode.allCases) { mode in
                             Text(mode.title).tag(mode)
                         }
                     }
@@ -438,8 +491,11 @@ struct NotchSurface: View {
         return VStack(spacing: 0) {
             // The strip level with the camera: status sits in the "ears" either side of it.
             HStack(spacing: 0) {
-                ElapsedLabel(status: status, target: model.document.metadata.targetSeconds)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 8) {
+                    ElapsedLabel(status: status, target: model.document.metadata.targetSeconds)
+                    VoiceIndicator(model: model, voice: model.voice, showsLabel: state.size.width >= 520)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 Color.clear.frame(width: state.notch.size.width + 12)
                 RemainingLabel(status: status)
                     .frame(maxWidth: .infinity, alignment: .trailing)

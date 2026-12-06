@@ -42,6 +42,7 @@ final class AppModel: ObservableObject {
     let engine = PrompterEngine()
     private(set) lazy var windows = PrompterWindows(model: self)
     private(set) lazy var agent = AgentCommands(model: self)
+    private(set) lazy var voice = VoiceController(model: self)
     /// Set by the SwiftUI scene, which owns the only way to reopen a closed window.
     var openMainWindowAction: (() -> Void)?
     var openSettingsAction: (() -> Void)?
@@ -66,6 +67,9 @@ final class AppModel: ObservableObject {
         applyEngineSettings()
 
         engine.onStop = { [weak self] in self?.rememberPosition() }
+        engine.onAnchor = { [weak self] position in self?.voice.anchor(at: position) }
+        engine.onPlayingChanged = { [weak self] _ in self?.voice.sync() }
+        DispatchQueue.main.async { [weak self] in self?.voice.refreshChoices() }
         engine.$status
             .map(\.isPlaying)
             .removeDuplicates()
@@ -96,6 +100,7 @@ final class AppModel: ObservableObject {
 
     func shutDown() {
         saveNow()
+        voice.stop()
         controlServer?.stop()
         controlServer = nil
     }
@@ -509,6 +514,17 @@ final class AppModel: ObservableObject {
         if old.remoteVisible != prefs.remoteVisible {
             windows.setRemoteVisible(prefs.remoteVisible)
         }
+        if old.pacingMode != prefs.pacingMode {
+            Self.log.info("Pacing: \(self.prefs.pacingMode.rawValue, privacy: .public)")
+            if prefs.pacingMode != .timed { voice.prepare() }
+            voice.restartIfRunning()
+            voice.sync()
+        } else if old.microphoneUID != prefs.microphoneUID || old.voiceLocale != prefs.voiceLocale {
+            voice.restartIfRunning()
+        }
+        if old.voiceSensitivity != prefs.voiceSensitivity {
+            voice.sensitivityChanged()
+        }
         if old.mode != prefs.mode, prompterVisible {
             windows.show(mode: prefs.mode)
         }
@@ -521,6 +537,7 @@ final class AppModel: ObservableObject {
         engine.pauseAtCues = prefs.pauseAtCues
         engine.countdownSeconds = prefs.countdownSeconds
         engine.countdownOnResume = prefs.countdownOnResume
+        engine.drive = prefs.pacingMode == .timed ? .timed : .voice
     }
 
     private func scheduleSave() {

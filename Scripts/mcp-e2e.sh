@@ -9,7 +9,7 @@
 #   ./Scripts/mcp-e2e.sh /Applications/Eyeline.app
 #
 # It changes what the running app shows (script, position, speed set to 150 wpm, countdown
-# off); it writes no script files.
+# off, pacing set to Timed); it writes no script files and never opens the microphone.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -32,7 +32,8 @@ call 0 get_state '{}' | "$MCP" > /dev/null || { echo "could not reach Eyeline" >
     echo '{"jsonrpc":"2.0","method":"notifications/initialized"}'
     echo '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
     call 3 open_sample '{}'
-    call 4 set_options '{"countdown_seconds":0,"pause_at_cues":false}'
+    # Timed pacing first: in a voice mode play would open the microphone and wait for speech.
+    call 4 set_options '{"countdown_seconds":0,"pause_at_cues":false,"pacing_mode":"timed"}'
     call 5 set_speed '{"wpm":150}'
     call 6 play '{}'
     sleep 2
@@ -46,6 +47,12 @@ call 0 get_state '{}' | "$MCP" > /dev/null || { echo "could not reach Eyeline" >
     call 14 seek '{"slide":99}'
     call 15 open_sample '{}'
     call 16 get_state '{}'
+    # Only "timed" is ever set, so the check never opens the microphone or raises a
+    # permission prompt. The voice modes need a person at the Mac.
+    call 17 set_options '{"pacing_mode":"timed","voice_sensitivity":0.5}'
+    call 18 set_options '{"pacing_mode":"shouting"}'
+    call 19 set_options '{"microphone":"No Such Microphone 0000"}'
+    call 20 get_state '{}'
 } | "$MCP" > "$OUT"
 
 python3 - "$OUT" <<'PY'
@@ -90,6 +97,14 @@ check("get_script returns the loaded text's cue", len(data(12).get("cues", [])) 
 check("write_script is refused while the setting is off", result(13).get("isError") is True, json.dumps(result(13))[:200])
 check("seek to a missing slide is a tool error", result(14).get("isError") is True)
 check("sample restored, paused", data(16).get("script", {}).get("source") == "sample" and data(16).get("playback", {}).get("playing") is False)
+voice = data(17).get("voice", {})
+check("set_options reports pacing_mode timed and the sensitivity", voice.get("pacing_mode") == "timed" and voice.get("sensitivity") == 0.5, json.dumps(voice)[:300])
+check("an unknown pacing_mode is rejected", "error" in replies[18] or result(18).get("isError") is True, json.dumps(replies[18])[:200])
+check("an unknown microphone is a tool error", result(19).get("isError") is True, json.dumps(result(19))[:200])
+voice = data(20).get("voice", {})
+check("get_state has the voice block (state off while timed, microphones and locales listed)",
+      voice.get("state") == "off" and isinstance(voice.get("microphones"), list) and isinstance(voice.get("locales"), list),
+      json.dumps(voice)[:300])
 
 print()
 if failures:

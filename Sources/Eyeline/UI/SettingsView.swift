@@ -52,6 +52,9 @@ struct GeneralSettings: View {
                 Text("Eyeline works entirely on this Mac. It makes no network connections, collects nothing, and only reads the files you open.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                Text("Voice pacing listens to the microphone only while the prompter is playing in a voice mode. Speech is recognised on this Mac by macOS; no audio and no transcript is sent anywhere or written to disk. If macOS has no on-device model for your language, Eyeline scrolls by voice level instead of using an online recogniser. Downloading a speech model, which you start yourself from the inspector, is done by macOS from Apple.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

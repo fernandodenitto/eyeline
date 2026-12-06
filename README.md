@@ -28,6 +28,8 @@ also works as an ordinary floating window or full screen.
 - **Floating**: a movable, resizable, always-on-top panel, on smoked Liquid Glass or on
   solid black with adjustable opacity. Its frame is remembered per display.
 - **Full Screen** on the display you choose, and a **mirror** option for teleprompter glass.
+- **Voice pacing**: instead of a fixed speed, the prompter can follow the words you say,
+  recognised on this Mac, or simply scroll while you speak. See "Voice pacing".
 - **Click-through**, so the panel never swallows a click meant for what is under it.
   With click-through on, the hover controls and click-to-pause cannot work (the panel
   ignores the mouse): use the shortcuts, the menu bar or the floating remote.
@@ -75,8 +77,9 @@ enough; Xcode itself is not needed. There are no third-party dependencies.
 ```sh
 ./Scripts/build-app.sh        # builds build/Eyeline.app (ad-hoc signed)
 open build/Eyeline.app
-swift test                    # parser, scroll-timing and MCP protocol tests
+swift test                    # parser, scroll-timing, voice aligner and MCP protocol tests
 ./Scripts/mcp-e2e.sh          # drives the built app through its MCP server and checks it reacted
+./Scripts/voice-e2e.sh        # synthetic speech through the recogniser and the aligner (see Voice pacing)
 ```
 
 With only the Command Line Tools installed, `swift test` sometimes fails to build with
@@ -95,7 +98,8 @@ build/Eyeline.app/Contents/MacOS/Eyeline --dump /path/to/notes.md   # print the 
 `--show` takes `notch`, `floating` or `fullscreen`; `--sample` opens the built-in sample.
 For screenshots and testing: `--pin-controls` keeps the hover controls visible, `--dark`
 forces the dark appearance, `--settings [general|shortcuts|agents]` opens Settings, and
-`--preview-menu-bar` shows the menu bar remote's content in an ordinary window.
+`--preview-menu-bar` shows the menu bar remote's content in an ordinary window, and
+`--tall` makes the main window as tall as the screen so the whole inspector shows.
 
 ## Shortcuts
 
@@ -174,6 +178,148 @@ they are joined back together.
 - `## Resources` (also References, Links, Sources, Further reading) ends the spoken
   script. Settings can show it again.
 
+## Voice pacing
+
+Three pacing modes, chosen in the inspector (**Pacing**), in the "…" menu of the hover
+controls, in the menu bar remote, in the Prompter menu, or by an agent (`set_options`):
+
+- **Timed** (the default): a steady speed in words per minute.
+- **Voice**: the prompter follows the words you say. Pause and it waits. Go off script
+  and it holds its place until you come back. Fluff a sentence and say it again, and it
+  goes back with you. Cues and stage directions are never expected to be spoken, and
+  "Pause at each cue" still stops at every cue.
+- **Voice Level**: no recognition at all. The script scrolls at the set speed while you
+  are speaking and holds while you are silent.
+
+**How Voice works.** Audio from the microphone goes to macOS's on-device recogniser
+(`SpeechAnalyzer` with `SpeechTranscriber`, new in macOS 26; the older
+`SFSpeechRecognizer` is not used). The script's unusual words are given to it as context.
+What it hears is matched against a window of the script around your position: about 60
+words ahead and 45 behind. The position only moves on evidence: the next words in order
+are followed directly; a jump ahead needs several matching words, more of them the
+further it is, and common words ("the", "and", "to") count for very little; going back
+needs at least three matching words of an earlier sentence. Words that match nothing
+leave the position where it is. Between the recogniser's reports the reading line keeps
+moving at your measured speaking rate, a little ahead of the last word heard, and stops
+at the end of the paragraph until it hears the next one. It never moves faster than 7
+words a second.
+
+**The fallback inside Voice.** When you are clearly speaking but no words are recognised
+for a couple of seconds, or the next words in the script are code (`inline code` or a
+code block, which no recogniser transcribes reliably), the script scrolls at the set
+speed for as long as you keep speaking, and holds on silence. Words that are recognised
+but are not in the script are treated as an aside: the position holds.
+
+**The indicator.** A small microphone mark sits in the prompter's status row (top left in
+the notch): *Listening*, *Following your voice*, *Off script: holding*, *Following voice
+level*. The inspector shows the live input level with the speech threshold, the last
+words heard, and any problem in plain words. When voice pacing cannot run at all, the
+mark in the prompter becomes a yellow warning reading "Voice unavailable".
+
+**Microphone.** "System default" follows the system input; or pick a device. Eyeline
+reads the device in whatever format it is already running: it never asks for another
+sample rate or channel layout, and it does not turn on voice processing, echo
+cancellation or automatic gain. A recorder using the same microphone should be left
+undisturbed (see the test below; this is the part to check with your own recorder).
+Pausing stops listening and releases the microphone; so does switching to Timed.
+
+**Language.** The picker lists what macOS can recognise on this Mac. A language marked
+"(not installed)" needs its model downloaded from Apple by macOS, once, with the button
+underneath. If the model is missing or recognition fails, the inspector says so and
+Eyeline scrolls by voice level.
+
+**Permissions.** The first time you choose a voice mode, macOS asks whether Eyeline may
+use the microphone. If you refuse, pacing goes back to Timed and the inspector shows why,
+with a button that opens System Settings ▸ Privacy & Security ▸ Microphone. On macOS 27.3
+`SpeechAnalyzer` did not ask for the separate Speech Recognition permission; the usage
+text for it is in the app in case another version does.
+
+The app is ad-hoc signed. Its signature changes with every build, and macOS ties privacy
+permissions to the signature, so **after each `./Scripts/build-app.sh` macOS may ask for
+the microphone again**, or show Eyeline as allowed in System Settings while still
+refusing it. If that happens, remove the stale entry and answer the prompt again:
+
+```sh
+tccutil reset Microphone app.eyeline.Eyeline
+```
+
+### Trying voice following
+
+This needs a person and a microphone; it is the part that could not be automated.
+
+1. `./Scripts/build-app.sh`, then `open build/Eyeline.app --args --sample --show floating`.
+2. In the inspector, under **Pacing**, choose **Voice**. Answer the macOS microphone
+   prompt with Allow. Check **Language** (English (United States) to start with) and
+   **Microphone**.
+3. Set **Countdown** to Off for the test, then press play. The indicator in the prompter
+   should say *Listening*, and the level meter in the inspector should move when you
+   speak and sit left of the threshold mark when you are quiet. If the meter does not
+   move, the inspector says so after three seconds ("No audio is arriving from …"):
+   pick another microphone.
+4. Read the first paragraph at your normal pace. Expected: *Following your voice*, and
+   the reading line stays on or just ahead of the word you are saying.
+5. Stop mid-sentence for five seconds. Expected: the text stops within about a second.
+   Continue: it picks up.
+6. Say two sentences that are not in the script. Expected: *Off script: holding*, no
+   movement. Go back to the script where you left it: it continues.
+7. Read a sentence, then say it again from its start. Expected: within about a second of
+   your third or fourth word the text glides back to that sentence.
+8. Scroll the prompter by hand a few paragraphs ahead, or press the next-cue shortcut,
+   and read from there. Expected: it follows from the new place.
+9. Turn on **Pause at each cue** and read up to a cue. Expected: it stops at the cue and
+   releases the microphone; play continues from there.
+10. Open a script with a code block and read into it. Expected: *Following voice level*
+    while you read the code aloud, back to *Following your voice* after it.
+11. With your screen recorder capturing the same microphone, record while Eyeline is
+    following you, then pause and resume Eyeline during the recording. Expected: the
+    recording has no clicks, gaps, level changes or pitch change at those moments.
+12. Press pause. Expected: the orange microphone dot in the macOS menu bar goes away.
+
+If it loses you, the "Heard:" line under the meter shows what the recogniser understood,
+which usually explains it. Lower **Sensitivity** if room noise counts as speech, raise it
+if quiet speech is missed. To watch it from a terminal:
+`log stream --predicate 'subsystem == "app.eyeline.Eyeline"' --info` (starting, stopping
+and problems are logged; words never are).
+
+### Checking it without a microphone
+
+```sh
+./Scripts/voice-e2e.sh                 # voice Samantha, 175 wpm
+./Scripts/voice-e2e.sh Daniel 200      # another voice and rate
+build/Eyeline.app/Contents/MacOS/Eyeline --follow-audio take.aiff script.md [--locale en-US] [--fast]
+```
+
+`voice-e2e.sh` has `say` read a made-up script to a file, with a pause, an off-script
+aside and a repeated sentence, then feeds the file at real-time pace through the same
+recogniser and aligner the app uses, and prints every move, the holds, and how far the
+reading line would have been from the word being spoken. `--follow-audio` does the same
+for any recording and script.
+
+### What to expect
+
+Measured with synthetic speech on macOS 27.3 (65 s of audio, 138 script words): the
+position followed to the end, held through a 30-word aside, and went back 0.9 s after the
+third word of a repeated sentence. The reading line was within one word of the spoken
+word half of the time and within about four words nine times out of ten; the worst case,
+nine words behind, was at the start of a paragraph after a cue.
+
+- The recogniser reports words in bursts, about once a second. The smooth motion in
+  between is an estimate from your speaking rate, so the line can be a few words behind
+  when you start a paragraph or speed up, and it catches up within a second or two.
+- The line waits at the end of each paragraph until the first words of the next are
+  heard, so each paragraph starts about a second late.
+- All measurements are with synthetic American and British voices. Accented speech,
+  a noisy room, a distant microphone and fast technical vocabulary have not been
+  measured; the matching tolerates misheard and skipped words, but how often it holds
+  when it should move is something only real takes will show.
+- Going back needs three matching words, so repeating only the last word or two of a
+  sentence does not move the text back. Going back further than about 45 words, or ahead
+  further than about 60, is not followed: scroll there, and it follows from that place.
+- Reading a paragraph that also appears, nearly word for word, elsewhere within the
+  window can be taken for a jump.
+- Capturing a microphone that a recorder is also using was designed for, not tested.
+- Voice Level cannot tell your voice from any other sound above the threshold.
+
 ## Agents (MCP)
 
 Eyeline ships an [MCP](https://modelcontextprotocol.io) server, so an agent such as Claude
@@ -227,7 +373,7 @@ running. There is no network listener of any kind.
 | `show_prompter`, `hide_prompter` | Show in notch, floating or full-screen mode, on a chosen display; hide. |
 | `show_remote`, `show_main_window` | Floating remote; bring the main window forward. |
 | `set_appearance` | Font, size, spacing, column width, alignment, notch size, floating background, reading line. |
-| `set_options` | Mirror, hide from capture, click-through, pause at cues, countdown, focus line, click-to-pause, library filters, global shortcuts. |
+| `set_options` | Mirror, hide from capture, click-through, pause at cues, countdown, focus line, click-to-pause, library filters, global shortcuts, and voice pacing: `pacing_mode` (`timed`, `voice`, `voice_level`), `voice_locale`, `microphone`, `voice_sensitivity`. |
 | `open_folder`, `rescan_library` | Choose and rescan the library folder. |
 | `open_script`, `open_sample`, `close_script` | Open a lesson by number ("5.3"), title or file path. |
 | `next_lesson`, `previous_lesson` | Step through the library. |
@@ -249,12 +395,28 @@ running. There is no network listener of any kind.
   text file by path, and `get_script_source` returns it. Other file types are refused.
 - An agent that can use these tools can also turn off "hide from screen capture" or start
   playback while you record. Connect only agents you trust with that.
+- An agent can choose a voice pacing mode, which makes Eyeline listen to the microphone
+  while it plays. It cannot grant the microphone permission (only you can, in the macOS
+  prompt), and no tool returns audio or the recognised words: `get_state` reports only the
+  pacing mode, the state (`off`, `starting`, `listening`, `following`, `off_script`,
+  `voice_level`), any problem, and the microphones and languages available.
 
 ## Privacy
 
 Everything stays on your Mac. Eyeline makes no network connections, has no analytics and
-reads only the files you open (or that an agent you connected opens). It is not sandboxed,
-and it asks for no permissions.
+reads only the files you open (or that an agent you connected opens). It is not sandboxed.
+The only permission it asks for is the microphone, and only if you choose a voice pacing
+mode.
+
+Voice pacing: the microphone is open only while the prompter is playing in a voice mode.
+Speech is recognised on this Mac by macOS's on-device model. No audio and no transcript is
+sent anywhere, and neither is written to disk or to the log: buffers are measured, handed
+to the recogniser and dropped, and the recognised words live in memory only as long as it
+takes to match them to the script. If macOS has no on-device model for the language,
+Eyeline does not fall back to an online recogniser; it scrolls by voice level instead.
+The one network transfer in this area is not Eyeline's: if a language's speech model is
+not installed and you click **Download Model from Apple** in the inspector, macOS
+downloads it from Apple.
 Preferences, recorded marks and reading positions live in `UserDefaults`
 (`app.eyeline.Eyeline`).
 
@@ -270,7 +432,7 @@ Preferences, recorded marks and reading positions live in `UserDefaults`
   leaves the front app active, and click-to-pause, were not exercised by an automated
   click and deserve a try before a real take.
 - The main window needs about 1280 pt of width with the inspector open (980 pt without).
-- No voice-paced scrolling. Speed is set by you, in words per minute.
+- Voice pacing has the limits listed under "Voice pacing ▸ What to expect".
 - Words inside a block are assumed to be evenly spread over its height. The pace is exact
   per paragraph, approximate within one.
 - Tables are flattened to one line per row.

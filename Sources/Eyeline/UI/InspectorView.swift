@@ -61,6 +61,8 @@ struct InspectorView: View {
                     .foregroundStyle(.secondary)
             }
 
+            PacingSection(model: model, voice: model.voice)
+
             Section("Reading") {
                 LabeledSlider("Speed", value: $model.prefs.wpm, range: 60...260, step: 5, unit: "wpm")
                 if let target = model.document.metadata.targetSeconds,
@@ -108,6 +110,163 @@ struct InspectorView: View {
         // Keep the grouped cards off the column edges and give the sections room.
         .contentMargins(.horizontal, 14, for: .scrollContent)
         .contentMargins(.vertical, 12, for: .scrollContent)
+    }
+}
+
+/// Timed, Voice or Voice Level, and everything the voice modes need.
+struct PacingSection: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var voice: VoiceController
+
+    private var selectedLocaleInstalled: Bool? {
+        voice.locales.first { $0.id == model.prefs.voiceLocale }?.installed
+    }
+
+    var body: some View {
+        Section("Pacing") {
+            Picker("Follow", selection: $model.prefs.pacingMode) {
+                ForEach(PacingMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .accessibilityLabel("Pacing")
+            Text(explanation)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            if let problem = voice.problem {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(problem, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.yellow)
+                    if voice.needsMicrophonePermission {
+                        Button("Open Microphone Settings…") { voice.openMicrophoneSettings() }
+                            .controlSize(.small)
+                    }
+                }
+            }
+
+            if model.prefs.pacingMode != .timed {
+                Picker("Microphone", selection: $model.prefs.microphoneUID) {
+                    Text("System default").tag("")
+                    ForEach(voice.inputs) { input in
+                        Text(input.name).tag(input.id)
+                    }
+                    if !model.prefs.microphoneUID.isEmpty, !voice.inputs.contains(where: { $0.id == model.prefs.microphoneUID }) {
+                        Text("Disconnected microphone").tag(model.prefs.microphoneUID)
+                    }
+                }
+                if model.prefs.pacingMode == .voice {
+                    Picker("Language", selection: $model.prefs.voiceLocale) {
+                        ForEach(voice.locales) { choice in
+                            Text(choice.installed ? choice.name : "\(choice.name) (not installed)").tag(choice.id)
+                        }
+                        if !voice.locales.contains(where: { $0.id == model.prefs.voiceLocale }) {
+                            Text(model.prefs.voiceLocale).tag(model.prefs.voiceLocale)
+                        }
+                    }
+                    if voice.locales.isEmpty {
+                        Text("This Mac offers no on-device speech recognition. Voice mode follows your voice level instead.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else if selectedLocaleInstalled == false {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("The speech model for this language is not on this Mac yet. Until it is, Voice follows your voice level instead of your words.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button(voice.installingModel ? "Downloading…" : "Download Model from Apple") { voice.installModel() }
+                                .controlSize(.small)
+                                .disabled(voice.installingModel)
+                                .help("macOS downloads the model. It is the only time anything here uses the network; your audio never does.")
+                        }
+                    }
+                }
+                VoiceLevelMeter(meter: voice.meter, state: voice.state)
+                LabeledSlider("Sensitivity", value: sensitivity, range: 0...1, step: 0.05, percent: true)
+                    .help("How far above the room's background noise a sound must be to count as speech. Raise it if the text holds while you talk; lower it if it scrolls on noise.")
+                Text("Listens only while playing. Speech is recognised on this Mac; no audio or transcript is saved or sent anywhere.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .onAppear { voice.refreshChoices() }
+    }
+
+    /// Sensitivity 0…1 shown to the user, stored as a margin of 24…6 dB above the floor.
+    private var sensitivity: Binding<Double> {
+        Binding(
+            get: { min(max((24 - model.prefs.voiceSensitivity) / 18, 0), 1) },
+            set: { model.prefs.voiceSensitivity = 24 - $0 * 18 })
+    }
+
+    private var explanation: String {
+        switch model.prefs.pacingMode {
+        case .timed:
+            "Scrolls at the speed set below."
+        case .voice:
+            "Follows the words you say. Holds when you pause or go off script, goes back when you repeat a sentence, and keeps moving at the set speed through code."
+        case .voiceLevel:
+            "Scrolls at the speed set below while you are speaking, and holds when you are silent."
+        }
+    }
+}
+
+/// Live input level with the speech threshold marked, and what voice pacing is doing.
+struct VoiceLevelMeter: View {
+    @ObservedObject var meter: VoiceMeter
+    let state: VoiceState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label(state == .off ? "Press play to listen" : state.label, systemImage: state.symbol)
+                Spacer()
+            }
+            .font(.callout)
+            .foregroundStyle(state == .off ? .secondary : .primary)
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.quaternary)
+                    Capsule()
+                        .fill(meter.isSpeech ? Theme.recorded : Color.secondary)
+                        .frame(width: max(geometry.size.width * meter.level, 0))
+                    Rectangle()
+                        .fill(.primary.opacity(0.55))
+                        .frame(width: 1.5)
+                        .offset(x: geometry.size.width * meter.threshold)
+                        .opacity(state == .off ? 0 : 1)
+                }
+            }
+            .frame(height: 6)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Microphone level")
+            .accessibilityValue("\(Int(meter.level * 100)) percent" + (meter.isSpeech ? ", speech detected" : ""))
+            if !meter.heard.isEmpty {
+                Text("Heard: … \(meter.heard)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// The mic state as a small coloured mark, for the menu bar remote.
+struct VoiceBadge: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var voice: VoiceController
+
+    var body: some View {
+        if model.prefs.pacingMode != .timed {
+            Image(systemName: voice.problem != nil && voice.state == .off ? "exclamationmark.triangle.fill" : voice.state.symbol)
+                .foregroundStyle(voice.state == .following ? Theme.recorded : voice.state == .offScript ? Theme.amber : Color.secondary)
+                .help(voice.problem ?? voice.state.label)
+                .accessibilityLabel(voice.problem ?? voice.state.label)
+        }
     }
 }
 

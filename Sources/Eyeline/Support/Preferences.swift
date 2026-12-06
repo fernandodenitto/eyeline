@@ -44,6 +44,48 @@ enum FontChoice: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// What moves the text while playing.
+enum PacingMode: String, Codable, CaseIterable, Identifiable {
+    /// A steady speed in words per minute.
+    case timed
+    /// Follows the words you say, using on-device speech recognition.
+    case voice
+    /// Scrolls at the set speed while you are speaking and holds when you are silent.
+    case voiceLevel
+
+    var id: String { rawValue }
+
+    /// The name agents use over MCP.
+    var agentName: String {
+        switch self {
+        case .timed: "timed"
+        case .voice: "voice"
+        case .voiceLevel: "voice_level"
+        }
+    }
+
+    init?(agentName: String) {
+        guard let mode = PacingMode.allCases.first(where: { $0.agentName == agentName }) else { return nil }
+        self = mode
+    }
+
+    var title: String {
+        switch self {
+        case .timed: "Timed"
+        case .voice: "Voice"
+        case .voiceLevel: "Voice Level"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .timed: "metronome"
+        case .voice: "waveform.badge.mic"
+        case .voiceLevel: "waveform"
+        }
+    }
+}
+
 enum FloatingBackground: String, Codable, CaseIterable, Identifiable {
     case glass, solid
 
@@ -86,6 +128,13 @@ struct Preferences: Codable, Equatable {
     // Reading
     var wpm = 140.0
     var pauseAtCues = false
+    var pacingMode = PacingMode.timed
+    /// BCP 47 identifier of the language the script is read in.
+    var voiceLocale = "en-US"
+    /// Core Audio UID of the microphone; empty means the system default input.
+    var microphoneUID = ""
+    /// Decibels above the room's noise floor that count as speech.
+    var voiceSensitivity = 12.0
     var countdownSeconds = 3
     var countdownOnResume = false
     var focusLine = true

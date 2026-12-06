@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-VERSION="${EYELINE_VERSION:-1.1.0}"
+VERSION="${EYELINE_VERSION:-1.2.0}"
 BUILD_NUMBER="${EYELINE_BUILD:-1}"
 APP="$ROOT/build/Eyeline.app"
 

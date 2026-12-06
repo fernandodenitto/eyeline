@@ -26,4 +26,14 @@ if let flag = arguments.firstIndex(of: "--dump") {
     exit(failed ? 1 : 0)
 }
 
+// `Eyeline --follow-audio speech.aiff script.md` runs a recording through the speech
+// recogniser and the script aligner and prints the position over time.
+if let flag = arguments.firstIndex(of: "--follow-audio") {
+    let rest = Array(arguments[(flag + 1)...])
+    Task.detached {
+        exit(await FollowAudioCommand.run(rest))
+    }
+    dispatchMain()
+}
+
 EyelineApp.main()

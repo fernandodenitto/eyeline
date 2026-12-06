@@ -30,7 +30,11 @@ final class PrompterEngine: ObservableObject {
 
     @Published private(set) var status = PrompterStatus()
 
-    private(set) var document = ScriptDocument.empty
+    private(set) var document = ScriptDocument.empty {
+        didSet { documentVersion += 1 }
+    }
+    /// Goes up every time the script is replaced or reloaded.
+    private(set) var documentVersion = 0
     private(set) var position = 0.0
 
     var wpm = 140.0 { didSet { publish(force: true) } }
@@ -39,6 +43,27 @@ final class PrompterEngine: ObservableObject {
     var countdownOnResume = false
     /// Called whenever scrolling stops, so the position can be saved.
     var onStop: (() -> Void)?
+
+    /// What moves the text while playing.
+    enum Drive {
+        /// A steady speed in words per minute.
+        case timed
+        /// The speaker's voice: `voiceHeard` reports and `voiceLevelScrolling`.
+        case voice
+    }
+    var drive = Drive.timed {
+        didSet { if drive != oldValue { voiceMotion.hold() } }
+    }
+    /// Voice drive only: scroll at `wpm` right now (speech is heard but cannot be
+    /// followed word by word).
+    var voiceLevelScrolling = false
+    /// The position was moved by something other than the voice — a scroll, a cue jump, a
+    /// seek, a new script — so whoever follows the speaker must start again from here.
+    var onAnchor: ((Double) -> Void)?
+    /// Playback started or stopped (including a pause at a cue and the end of the script).
+    var onPlayingChanged: ((Bool) -> Void)?
+    private var voiceMotion = VoiceMotion()
+    private var reportedPlaying = false
 
     private var phase = Phase.paused
     private var elapsed = 0.0
@@ -50,6 +75,8 @@ final class PrompterEngine: ObservableObject {
     private let surfaces = NSHashTable<PrompterTextView>.weakObjects()
 
     var isPlaying: Bool { phase != .paused }
+    /// Playing and past the countdown.
+    var isScrolling: Bool { phase == .playing }
     /// Where the position is, or where it is gliding to.
     var targetPosition: Double { glide?.to ?? position }
     private var isActive: Bool { phase != .paused || glide != nil }
@@ -76,7 +103,9 @@ final class PrompterEngine: ObservableObject {
         hasStarted = false
         pausedAtCue = false
         glide = nil
+        voiceMotion.hold()
         refresh()
+        onAnchor?(self.position)
     }
 
     /// Swaps in a new version of the same script, keeping the reader's place.
@@ -85,7 +114,9 @@ final class PrompterEngine: ObservableObject {
         position = PositionRemapper.remap(target, from: document, to: newDocument)
         glide = nil
         document = newDocument
+        voiceMotion.hold()
         refresh()
+        onAnchor?(position)
     }
 
     // MARK: Transport
@@ -102,6 +133,7 @@ final class PrompterEngine: ObservableObject {
             hasStarted = false
         }
         pausedAtCue = false
+        voiceMotion = VoiceMotion(wordsPerMinute: wpm)
         let needsCountdown = countdownSeconds > 0 && (!hasStarted || countdownOnResume)
         phase = needsCountdown ? .countdown(remaining: Double(countdownSeconds)) : .playing
         hasStarted = true
@@ -153,12 +185,32 @@ final class PrompterEngine: ObservableObject {
         glide = nil
         pausedAtCue = false
         position = document.clamp(newPosition)
+        voiceMotion.hold()
         syncSurfaces()
         publish(force: false)
         updateTicking()
+        onAnchor?(position)
     }
 
-    private func glide(to target: Double) {
+    // MARK: Voice
+
+    /// The speaker was heard reaching `position`; the text should not run on past `limit`
+    /// (the end of that paragraph) until more is heard.
+    func voiceHeard(position heard: Double, limit: Double) {
+        guard drive == .voice, phase == .playing else { return }
+        voiceMotion.heard(position: heard, limit: limit, at: CACurrentMediaTime())
+    }
+
+    /// The speaker went back to repeat something: glide there, then follow on.
+    func voiceWentBack(to target: Double, limit: Double) {
+        guard drive == .voice, phase == .playing else { return }
+        voiceMotion.hold()
+        glide(to: target, byHand: false)
+        voiceMotion.heard(position: document.clamp(target), limit: limit, at: CACurrentMediaTime() + 0.32)
+    }
+
+    private func glide(to target: Double, byHand: Bool = true) {
+        defer { if byHand { voiceMotion.hold(); onAnchor?(targetPosition) } }
         let clamped = document.clamp(target)
         if abs(clamped - position) < 0.01 {
             position = clamped
@@ -212,7 +264,16 @@ final class PrompterEngine: ObservableObject {
 
     private func advance(by dt: Double) {
         let before = position
-        var after = Pacing.advance(before, by: dt, wpm: wpm)
+        var after: Double
+        switch drive {
+        case .timed:
+            after = Pacing.advance(before, by: dt, wpm: wpm)
+        case .voice where voiceLevelScrolling:
+            after = Pacing.advance(before, by: dt, wpm: wpm)
+            voiceMotion.hold()
+        case .voice:
+            after = voiceMotion.step(from: before, dt: dt, at: lastTick ?? CACurrentMediaTime())
+        }
 
         if pauseAtCues,
            let cue = document.cueIndices.first(where: { document.starts[$0] > before && document.starts[$0] <= after }) {
@@ -281,5 +342,9 @@ final class PrompterEngine: ObservableObject {
         next.pausedAtCue = pausedAtCue && phase == .paused
         next.finished = !document.isEmpty && position >= document.totalWeight - 0.01
         if next != status { status = next }
+        if isPlaying != reportedPlaying {
+            reportedPlaying = isPlaying
+            onPlayingChanged?(isPlaying)
+        }
     }
 }

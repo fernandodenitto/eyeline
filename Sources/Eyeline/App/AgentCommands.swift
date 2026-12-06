@@ -119,8 +119,8 @@ final class AgentCommands {
             try setAppearance(a)
             return ["appearance": appearanceJSON()]
         case "set_options":
-            setOptions(a)
-            return ["options": optionsJSON()]
+            try setOptions(a)
+            return ["options": optionsJSON(), "voice": voiceJSON()]
 
         case "open_folder":
             let url = URL(fileURLWithPath: expand(a["path"]?.stringValue ?? ""))
@@ -316,7 +316,7 @@ final class AgentCommands {
         model.prefs = prefs
     }
 
-    private func setOptions(_ a: JSONValue) {
+    private func setOptions(_ a: JSONValue) throws {
         var prefs = model.prefs
         if let value = a["mirror"]?.boolValue { prefs.mirror = value }
         if let value = a["hide_from_capture"]?.boolValue { prefs.hideFromCapture = value }
@@ -329,7 +329,54 @@ final class AgentCommands {
         if let value = a["include_all_markdown"]?.boolValue { prefs.includeAllMarkdown = value }
         if let value = a["include_unspoken_sections"]?.boolValue { prefs.includeUnspokenSections = value }
         if let value = a["global_shortcuts"]?.boolValue { prefs.hotKeysEnabled = value }
+        if let value = a["pacing_mode"]?.stringValue {
+            guard let mode = PacingMode(agentName: value) else {
+                throw AgentError("Unknown pacing_mode \"\(value)\". Use timed, voice or voice_level.")
+            }
+            prefs.pacingMode = mode
+        }
+        if let value = a["voice_locale"]?.stringValue {
+            let wanted = Locale(identifier: value).identifier(.bcp47)
+            let known = model.voice.locales
+            guard known.isEmpty || known.contains(where: { $0.id == wanted }) else {
+                throw AgentError("macOS has no on-device speech model for \"\(value)\". get_state lists the supported ones under voice.locales.")
+            }
+            prefs.voiceLocale = wanted
+        }
+        if let value = a["microphone"]?.stringValue {
+            if value.isEmpty || value.lowercased() == "default" {
+                prefs.microphoneUID = ""
+            } else if let input = AudioInputs.all().first(where: { $0.id == value || $0.name.caseInsensitiveCompare(value) == .orderedSame }) {
+                prefs.microphoneUID = input.id
+            } else {
+                throw AgentError("No microphone called \"\(value)\". get_state lists the connected ones under voice.microphones.")
+            }
+        }
+        if let value = a["voice_sensitivity"]?.doubleValue {
+            prefs.voiceSensitivity = 24 - min(max(value, 0), 1) * 18
+        }
         model.prefs = prefs
+    }
+
+    private func voiceJSON() -> JSONValue {
+        let prefs = model.prefs
+        let voice = model.voice
+        // The list is filled asynchronously; make sure it has been asked for.
+        if voice.locales.isEmpty { voice.refreshChoices() }
+        let microphones: [JSONValue] = AudioInputs.all().map { ["name": .string($0.name), "uid": .string($0.id)] }
+        let locales: [JSONValue] = voice.locales.map { ["locale": .string($0.id), "installed": .bool($0.installed)] }
+        let selected = AudioInputs.all().first { $0.id == prefs.microphoneUID }
+        return [
+            "pacing_mode": .string(prefs.pacingMode.agentName),
+            "state": .string(voice.state.agentName),
+            "problem": voice.problem.map(JSONValue.string) ?? .null,
+            "locale": .string(prefs.voiceLocale),
+            "microphone": .string(selected?.name ?? "default"),
+            "sensitivity": JSONValue(((24 - prefs.voiceSensitivity) / 18 * 100).rounded() / 100),
+            "microphones": .array(microphones),
+            "locales": .array(locales),
+            "privacy": "Speech is recognised on this Mac. No audio or transcript is sent anywhere or written to disk.",
+        ]
     }
 
     // MARK: Library and content
@@ -544,6 +591,7 @@ final class AgentCommands {
             "include_unspoken_sections": .bool(prefs.includeUnspokenSections),
             "global_shortcuts": .bool(prefs.hotKeysEnabled),
             "agents_may_edit_files": .bool(prefs.allowAgentEdits),
+            "pacing_mode": .string(prefs.pacingMode.agentName),
         ]
     }
 
@@ -587,6 +635,7 @@ final class AgentCommands {
             "playback": playbackJSON(),
             "prompter": prompterJSON(),
             "options": optionsJSON(),
+            "voice": voiceJSON(),
             "appearance": appearanceJSON(),
             "library": librarySummary(),
         ]
