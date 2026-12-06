@@ -111,43 +111,48 @@ struct ScriptHeader: View {
         let metadata = model.document.metadata
         let words = model.document.spokenWordCount
         let estimate = Pacing.seconds(forWeight: model.document.totalWeight, wpm: model.prefs.wpm)
-        HStack(alignment: .top, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
-                if let section = metadata.section, !section.isEmpty {
-                    Text(section.uppercased())
-                        .font(.caption.weight(.semibold))
-                        .kerning(0.6)
-                        .foregroundStyle(.secondary)
-                }
-                Text(model.displayTitle)
-                    .font(.title2.weight(.bold))
-                    .lineLimit(2)
-                    .textSelection(.enabled)
-                HStack(spacing: 14) {
-                    if let duration = metadata.duration, !duration.isEmpty {
-                        Label("Target \(duration)", systemImage: "target")
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 16) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let section = metadata.section, !section.isEmpty {
+                        Text(section.uppercased())
+                            .font(.caption.weight(.semibold))
+                            .kerning(0.6)
+                            .foregroundStyle(.secondary)
                     }
-                    Label("\(words.formatted()) words", systemImage: "text.word.spacing")
-                    Label("\(TimeFormat.clock(estimate)) at \(Int(model.prefs.wpm)) wpm", systemImage: "clock")
-                    Label("\(model.document.cueIndices.count) cues", systemImage: "rectangle.on.rectangle")
+                    Text(model.displayTitle)
+                        .font(.title2.weight(.bold))
+                        .lineLimit(2)
+                        .textSelection(.enabled)
                 }
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .labelStyle(.titleAndIcon)
-                .lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            if model.currentURL != nil {
-                let recorded = model.isRecorded(model.currentURL)
-                Button {
-                    model.toggleRecorded()
-                } label: {
-                    Label(recorded ? "Recorded" : "Mark as Recorded",
-                          systemImage: recorded ? "checkmark.circle.fill" : "circle")
+                Spacer(minLength: 8)
+                if model.currentURL != nil {
+                    let recorded = model.isRecorded(model.currentURL)
+                    Button {
+                        model.toggleRecorded()
+                    } label: {
+                        Label(recorded ? "Recorded" : "Mark as Recorded",
+                              systemImage: recorded ? "checkmark.circle.fill" : "circle")
+                    }
+                    .buttonStyle(.glass)
+                    .tint(recorded ? Theme.recorded : nil)
+                    .help("Keep track of which lessons you have recorded (⌘D)")
                 }
-                .tint(recorded ? Theme.recorded : .secondary)
-                .help("Keep track of which lessons you have recorded (⌘D)")
             }
+            GlassEffectContainer(spacing: 6) {
+                HStack(spacing: 6) {
+                    if let duration = metadata.duration, !duration.isEmpty {
+                        Label("Target \(duration)", systemImage: "target").glassChip()
+                    }
+                    Label("\(words.formatted()) words", systemImage: "text.word.spacing").glassChip()
+                    Label("\(TimeFormat.clock(estimate)) at \(Int(model.prefs.wpm)) wpm", systemImage: "clock").glassChip()
+                    Label("\(model.document.cueIndices.count) cues", systemImage: "rectangle.on.rectangle").glassChip()
+                }
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .labelStyle(.titleAndIcon)
+            .lineLimit(1)
         }
     }
 }
@@ -236,16 +241,19 @@ struct TransportBar: View {
                 transportButton("Back one paragraph", "arrow.uturn.backward") { engine.backOneParagraph() }
 
                 Button {
-                    model.togglePlay()
+                    model.togglePlay(origin: "main window")
                 } label: {
                     Image(systemName: status.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 20, weight: .bold))
                         .foregroundStyle(.black)
                         .frame(width: 52, height: 52)
-                        .background(Theme.amber, in: Circle())
                         .contentTransition(.symbolEffect(.replace))
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                // Solid amber, not tinted glass: glass tints go grey whenever the window is
+                // not key, and this window usually is not while recording.
+                .background(Theme.amber, in: Circle())
                 .padding(.horizontal, 8)
                 .help(status.isPlaying ? "Pause (⌘↩)" : "Play (⌘↩)")
                 .accessibilityLabel(status.isPlaying ? "Pause" : "Play")
@@ -263,7 +271,7 @@ struct TransportBar: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .glassSurface(in: Capsule())
+            .glassEffect(.regular, in: Capsule())
 
             Spacer(minLength: 0)
 

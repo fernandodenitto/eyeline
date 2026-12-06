@@ -1,15 +1,21 @@
 import AppKit
 import SwiftUI
+import EyelineCore
 
 struct SettingsView: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        TabView {
+        TabView(selection: $model.settingsTab) {
             GeneralSettings(model: model)
                 .tabItem { Label("General", systemImage: "gearshape") }
+                .tag("general")
             ShortcutSettings(model: model)
                 .tabItem { Label("Shortcuts", systemImage: "keyboard") }
+                .tag("shortcuts")
+            AgentSettings(model: model)
+                .tabItem { Label("Agents (MCP)", systemImage: "point.3.connected.trianglepath.dotted") }
+                .tag("agents")
         }
         .frame(width: 520)
         .fixedSize(horizontal: false, vertical: true)
@@ -49,6 +55,93 @@ struct GeneralSettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+struct AgentSettings: View {
+    @ObservedObject var model: AppModel
+
+    private var claudeCommand: String {
+        "claude mcp add eyeline -- \"\(model.mcpServerPath)\""
+    }
+
+    private var desktopJSON: String {
+        let path = JSONValue.string(model.mcpServerPath).serialized
+        return "{\n  \"mcpServers\": {\n    \"eyeline\": {\n      \"command\": \(path)\n    }\n  }\n}"
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Let agents control Eyeline", isOn: $model.prefs.controlChannelEnabled)
+                LabeledContent("Status") { status }
+                if let last = model.lastAgentCommand {
+                    LabeledContent("Last command") {
+                        Text("\(last.tool) · \(last.date.formatted(date: .omitted, time: .standard))")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } footer: {
+                Text("A local socket in Eyeline’s Application Support folder, readable only by your user account. Nothing listens on the network. An MCP client starts the bundled eyeline-mcp helper, which talks to that socket.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Section {
+                Toggle("Allow agents to edit script files", isOn: $model.prefs.allowAgentEdits)
+            } footer: {
+                Text("Off: agents can read scripts, drive the prompter and load temporary text, but cannot change a file. On: write_script may overwrite existing Markdown or text files inside the open folder, or the open file.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Section("Claude Code") {
+                snippet(claudeCommand, label: "Claude Code command")
+            }
+            Section("Claude Desktop (claude_desktop_config.json)") {
+                snippet(desktopJSON, label: "Claude Desktop configuration")
+            }
+            if !model.mcpServerInstalled {
+                Section {
+                    Label("eyeline-mcp is missing from this copy of the app. Rebuild it with Scripts/build-app.sh.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.yellow)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        if !model.prefs.controlChannelEnabled {
+            Label("Off", systemImage: "circle").foregroundStyle(.secondary)
+        } else if let error = model.agentChannelError {
+            Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+        } else if model.agentClients > 0 {
+            Label(model.agentClients == 1 ? "1 agent connected" : "\(model.agentClients) agents connected",
+                  systemImage: "circle.fill")
+                .foregroundStyle(Theme.recorded)
+        } else {
+            Label("Listening, no agent connected", systemImage: "circle.dotted").foregroundStyle(.secondary)
+        }
+    }
+
+    private func snippet(_ text: String, label: String) -> some View {
+        HStack(alignment: .top) {
+            Text(text)
+                .font(.system(size: 11, design: .monospaced))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Copy") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+            .buttonStyle(.glass)
+            .accessibilityLabel("Copy \(label)")
+        }
     }
 }
 

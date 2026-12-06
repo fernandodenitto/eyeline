@@ -7,18 +7,20 @@ struct ContentView: View {
     var body: some View {
         NavigationSplitView {
             SidebarView(model: model)
-                .navigationSplitViewColumnWidth(min: 230, ideal: 280, max: 400)
+                .navigationSplitViewColumnWidth(min: 250, ideal: 290, max: 420)
         } detail: {
             DetailView(model: model, engine: model.engine)
-        }
-        .inspector(isPresented: $model.prefs.inspectorVisible) {
-            InspectorView(model: model)
-                .inspectorColumnWidth(min: 270, ideal: 290, max: 360)
+                .inspector(isPresented: $model.prefs.inspectorVisible) {
+                    InspectorView(model: model)
+                        .inspectorColumnWidth(min: 290, ideal: 304, max: 380)
+                }
         }
         .toolbar { toolbar }
         .navigationTitle(model.hasDocument ? model.displayTitle : "Eyeline")
         .navigationSubtitle(model.document.metadata.section ?? "")
-        .frame(minWidth: 900, minHeight: 560)
+        // Wide enough for sidebar, script and inspector side by side: the columns do not
+        // give way to each other below this.
+        .frame(minWidth: model.prefs.inspectorVisible ? 1280 : 980, minHeight: 560)
         .dropDestination(for: URL.self) { urls, _ in
             model.open(urls: urls)
             return !urls.isEmpty
@@ -58,7 +60,12 @@ struct ContentView: View {
             }
             .help(model.prompterVisible ? "Hide the prompter (⌘P)" : "Show the prompter (⌘P)")
             .disabled(!model.hasDocument)
+        }
 
+        // Its own piece of toolbar glass, apart from the prompter controls.
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+
+        ToolbarItem(placement: .primaryAction) {
             Button {
                 model.prefs.inspectorVisible.toggle()
             } label: {
@@ -126,12 +133,16 @@ struct SidebarView: View {
                               ? url.deletingLastPathComponent().lastPathComponent
                               : url.deletingPathExtension().lastPathComponent,
                               systemImage: "doc.text")
+                            .padding(.vertical, 6)
+                            .padding(.horizontal, 2)
                             .tag(url.path)
                     }
                 }
             }
         }
         .listStyle(.sidebar)
+        // Rows, headers and the search field keep clear of the column edges.
+        .safeAreaPadding(.horizontal, 6)
         .searchable(text: $model.searchText, placement: .sidebar, prompt: "Search lessons")
         .overlay {
             if model.sections.isEmpty, looseRecents.isEmpty {
@@ -140,7 +151,7 @@ struct SidebarView: View {
                     .font(.callout)
                     .foregroundStyle(.tertiary)
                     .multilineTextAlignment(.center)
-                    .padding(24)
+                    .padding(32)
             } else if !model.searchText.isEmpty, model.filteredSections.isEmpty {
                 ContentUnavailableView.search(text: model.searchText)
             }
@@ -158,14 +169,14 @@ struct LessonRow: View {
     let recorded: Bool
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
             if let number = item.numberLabel {
                 Text(number)
                     .font(.callout.monospacedDigit())
                     .foregroundStyle(.secondary)
-                    .frame(minWidth: 30, alignment: .leading)
+                    .frame(minWidth: 32, alignment: .leading)
             }
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(item.title)
                     .lineLimit(2)
                     .foregroundStyle(recorded ? .secondary : .primary)
@@ -175,7 +186,7 @@ struct LessonRow: View {
                         .foregroundStyle(.tertiary)
                 }
             }
-            Spacer(minLength: 4)
+            Spacer(minLength: 6)
             if recorded {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(Theme.recorded)
@@ -183,7 +194,8 @@ struct LessonRow: View {
                     .accessibilityHidden(true)
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 6)
+        .padding(.horizontal, 2)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([item.numberLabel, item.title, item.duration, recorded ? "recorded" : "not recorded"]
             .compactMap { $0 }.joined(separator: ", "))
@@ -196,7 +208,7 @@ struct LibraryFooter: View {
     var body: some View {
         let total = model.allItems.count
         let done = model.recordedCount
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("\(done) of \(total) recorded")
                     .font(.caption.weight(.medium))
@@ -228,8 +240,9 @@ struct LibraryFooter: View {
                     .truncationMode(.middle)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 20)
+        .padding(.top, 12)
+        .padding(.bottom, 16)
         .background(.bar)
     }
 }

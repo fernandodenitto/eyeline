@@ -1,7 +1,17 @@
 import AppKit
 import Combine
 import EyelineCore
+import os
 import UniformTypeIdentifiers
+
+/// Where the script in the prompter came from.
+enum ScriptSource: Equatable {
+    case none
+    case file(URL)
+    case sample
+    /// Markdown pushed in by an agent (`load_text`); it exists only in memory.
+    case text(title: String, markdown: String)
+}
 
 /// App state: the library, the open script, preferences and the commands that act on them.
 final class AppModel: ObservableObject {
@@ -16,24 +26,35 @@ final class AppModel: ObservableObject {
 
     @Published private(set) var sections: [LibrarySection] = []
     @Published private(set) var document = ScriptDocument.empty
-    @Published private(set) var currentURL: URL?
-    @Published private(set) var isSample = false
+    @Published private(set) var source = ScriptSource.none
     @Published private(set) var loadError: String?
     @Published private(set) var isPlaying = false
     @Published private(set) var prompterVisible = false
     @Published private(set) var failedHotKeys: Set<HotKeyAction> = []
+    @Published private(set) var agentClients = 0
+    @Published private(set) var agentChannelError: String?
+    @Published private(set) var lastAgentCommand: (tool: String, date: Date)?
     @Published var searchText = ""
     @Published var showingShortcuts = false
+    @Published var settingsTab = "general"
     @Published var recordingHotKey: HotKeyAction?
 
     let engine = PrompterEngine()
     private(set) lazy var windows = PrompterWindows(model: self)
+    private(set) lazy var agent = AgentCommands(model: self)
+    /// Set by the SwiftUI scene, which owns the only way to reopen a closed window.
+    var openMainWindowAction: (() -> Void)?
+    var openSettingsAction: (() -> Void)?
 
+    private var controlServer: ControlServer?
     private var cancellables: Set<AnyCancellable> = []
     private var saveWork: DispatchWorkItem?
     private var watchTimer: Timer?
     private var watchedStamp: FileStamp?
     private var watchTicks = 0
+    private static let log = Logger(subsystem: "app.eyeline.Eyeline", category: "playback")
+
+    static let scriptExtensions: Set<String> = ["md", "markdown", "txt", "text"]
 
     private struct FileStamp: Equatable {
         var modified: Date
@@ -51,10 +72,11 @@ final class AppModel: ObservableObject {
             .sink { [weak self] playing in self?.isPlaying = playing }
             .store(in: &cancellables)
 
-        HotKeyCenter.shared.handler = { [weak self] action in self?.perform(action) }
+        HotKeyCenter.shared.handler = { [weak self] action in self?.perform(action, origin: "global shortcut") }
     }
 
-    /// Called once the app has finished launching.
+    /// Called once the app has finished launching. Never starts playback: a script is
+    /// only ever restored paused.
     func start(openingFiles urls: [URL]) {
         registerHotKeys()
         if !prefs.libraryRoot.isEmpty {
@@ -64,20 +86,38 @@ final class AppModel: ObservableObject {
             open(urls: urls)
         } else if !prefs.lastFile.isEmpty, FileManager.default.fileExists(atPath: prefs.lastFile) {
             openFile(URL(fileURLWithPath: prefs.lastFile))
-        } else if prefs.libraryRoot.isEmpty {
-            // First run: nothing to show yet, so the empty state offers the sample.
         }
         watchTimer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkForFileChanges() }
         }
+        updateControlChannel()
+        if prefs.remoteVisible { windows.setRemoteVisible(true) }
+    }
+
+    func shutDown() {
+        saveNow()
+        controlServer?.stop()
+        controlServer = nil
     }
 
     // MARK: Derived state
 
+    var currentURL: URL? {
+        if case .file(let url) = source { return url }
+        return nil
+    }
+
+    var isSample: Bool { source == .sample }
+    var hasDocument: Bool { source != .none }
+
     var allItems: [LessonItem] { sections.flatMap(\.items) }
 
     var filteredSections: [LibrarySection] {
-        let query = searchText.trimmingCharacters(in: .whitespaces)
+        filteredSections(matching: searchText)
+    }
+
+    func filteredSections(matching text: String) -> [LibrarySection] {
+        let query = text.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return sections }
         return sections.compactMap { section in
             var copy = section
@@ -97,8 +137,14 @@ final class AppModel: ObservableObject {
 
     var displayTitle: String {
         if let title = document.metadata.title, !title.isEmpty { return title }
-        if let currentURL { return currentURL.deletingPathExtension().lastPathComponent }
-        return isSample ? "Sample script" : "Eyeline"
+        switch source {
+        case .file(let url):
+            let name = url.deletingPathExtension().lastPathComponent
+            return name == "notes" ? url.deletingLastPathComponent().lastPathComponent : name
+        case .sample: return "Sample script"
+        case .text(let title, _): return title.isEmpty ? "Untitled script" : title
+        case .none: return "Eyeline"
+        }
     }
 
     var libraryRootURL: URL? {
@@ -119,8 +165,6 @@ final class AppModel: ObservableObject {
         return prefs.recorded.contains(url.path)
     }
 
-    var hasDocument: Bool { currentURL != nil || isSample }
-
     func style(for mode: PrompterMode) -> PrompterStyle {
         var style = PrompterStyle()
         style.fontSize = prefs.fontSize(for: mode)
@@ -130,6 +174,7 @@ final class AppModel: ObservableObject {
         style.mirrored = prefs.mirror
         style.focusLine = prefs.focusLine
         style.readingLine = prefs.readingLine
+        style.clickToToggle = prefs.clickTextToToggle
         switch mode {
         case .notch:
             style.maxColumnWidth = 4000
@@ -137,6 +182,7 @@ final class AppModel: ObservableObject {
         case .floating:
             style.maxColumnWidth = prefs.columnWidth
             style.horizontalPadding = 26
+            style.textShadow = prefs.floatingBackground == .glass
         case .fullScreen:
             style.maxColumnWidth = prefs.columnWidth * 2
             style.horizontalPadding = 60
@@ -185,7 +231,7 @@ final class AppModel: ObservableObject {
     func openFolder(_ url: URL) {
         prefs.libraryRoot = url.standardizedFileURL.path
         rescanLibrary()
-        if currentURL == nil, let first = allItems.first(where: { !isRecorded($0.url) }) ?? allItems.first {
+        if source == .none, let first = allItems.first(where: { !isRecorded($0.url) }) ?? allItems.first {
             openFile(first.url)
         }
     }
@@ -203,30 +249,41 @@ final class AppModel: ObservableObject {
         sections = LibraryScanner.scan(root: root, includeAllMarkdown: prefs.includeAllMarkdown)
     }
 
-    func openFile(_ url: URL) {
+    @discardableResult
+    func openFile(_ url: URL) -> Bool {
         let url = url.standardizedFileURL
         rememberPosition()
         do {
             let parsed = try parse(url)
             loadError = nil
-            isSample = false
-            currentURL = url
+            source = .file(url)
             document = parsed
             engine.load(parsed, position: prefs.positions[url.path] ?? 0)
             watchedStamp = stamp(of: url)
             prefs.lastFile = url.path
             noteRecent(url)
+            return true
         } catch {
             loadError = "Could not read \(url.lastPathComponent): \(error.localizedDescription)"
+            return false
         }
     }
 
     func openSample() {
         rememberPosition()
         loadError = nil
-        currentURL = nil
-        isSample = true
+        source = .sample
         document = ScriptParser.parse(SampleScript.text, options: parserOptions)
+        engine.load(document)
+        watchedStamp = nil
+    }
+
+    /// Shows Markdown that exists only in memory. Nothing is written to disk.
+    func loadText(title: String, markdown: String) {
+        rememberPosition()
+        loadError = nil
+        source = .text(title: title, markdown: markdown)
+        document = ScriptParser.parse(markdown, options: parserOptions)
         engine.load(document)
         watchedStamp = nil
     }
@@ -235,10 +292,19 @@ final class AppModel: ObservableObject {
         rememberPosition()
         engine.load(.empty)
         document = .empty
-        currentURL = nil
-        isSample = false
+        source = .none
         prefs.lastFile = ""
-        windows.hide()
+        hidePrompter()
+    }
+
+    /// The Markdown behind the open script, as stored.
+    func rawSource() -> String? {
+        switch source {
+        case .none: return nil
+        case .sample: return SampleScript.text
+        case .text(_, let markdown): return markdown
+        case .file(let url): return try? readText(url)
+        }
     }
 
     private var parserOptions: ScriptParserOptions {
@@ -247,13 +313,16 @@ final class AppModel: ObservableObject {
         return options
     }
 
-    private func parse(_ url: URL) throws -> ScriptDocument {
+    private func readText(_ url: URL) throws -> String {
         let data = try Data(contentsOf: url)
         guard data.count < 8_000_000 else {
             throw CocoaError(.fileReadTooLarge)
         }
-        let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-        return ScriptParser.parse(text, options: parserOptions)
+        return String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+    }
+
+    private func parse(_ url: URL) throws -> ScriptDocument {
+        ScriptParser.parse(try readText(url), options: parserOptions)
     }
 
     private func noteRecent(_ url: URL) {
@@ -290,8 +359,11 @@ final class AppModel: ObservableObject {
         reloadCurrent()
     }
 
-    private func reloadCurrent() {
-        guard let url = currentURL, let parsed = try? parse(url), parsed != document else { return }
+    /// Re-reads the open file now, keeping the reading position where possible.
+    func reloadCurrent() {
+        guard let url = currentURL, let parsed = try? parse(url) else { return }
+        watchedStamp = stamp(of: url)
+        guard parsed != document else { return }
         document = parsed
         engine.reload(parsed)
         if allItems.contains(where: { $0.url == url }) {
@@ -300,37 +372,46 @@ final class AppModel: ObservableObject {
     }
 
     private func reparseCurrent() {
-        if isSample {
+        switch source {
+        case .none: break
+        case .file: reloadCurrent()
+        case .sample:
             document = ScriptParser.parse(SampleScript.text, options: parserOptions)
             engine.reload(document)
-        } else {
-            reloadCurrent()
+        case .text(_, let markdown):
+            document = ScriptParser.parse(markdown, options: parserOptions)
+            engine.reload(document)
         }
     }
 
     // MARK: Lessons
 
     func toggleRecorded(_ url: URL? = nil) {
-        guard let path = (url ?? currentURL)?.path else { return }
-        if let index = prefs.recorded.firstIndex(of: path) {
-            prefs.recorded.remove(at: index)
-        } else {
-            prefs.recorded.append(path)
+        guard let url = url ?? currentURL else { return }
+        setRecorded(!isRecorded(url), for: [url])
+    }
+
+    func setRecorded(_ recorded: Bool, for urls: [URL]) {
+        var list = prefs.recorded
+        for path in urls.map(\.path) {
+            list.removeAll { $0 == path }
+            if recorded { list.append(path) }
         }
+        prefs.recorded = list
     }
 
     var canStepLesson: Bool { allItems.count > 1 || (currentItem == nil && !allItems.isEmpty) }
 
-    func stepLesson(by delta: Int) {
+    @discardableResult
+    func stepLesson(by delta: Int) -> Bool {
         let items = allItems
-        guard !items.isEmpty else { return }
+        guard !items.isEmpty else { return false }
         guard let currentURL, let index = items.firstIndex(where: { $0.url == currentURL }) else {
-            openFile(items[0].url)
-            return
+            return openFile(items[0].url)
         }
         let next = index + delta
-        guard items.indices.contains(next) else { return }
-        openFile(items[next].url)
+        guard items.indices.contains(next) else { return false }
+        return openFile(items[next].url)
     }
 
     func revealInFinder(_ url: URL) {
@@ -339,9 +420,9 @@ final class AppModel: ObservableObject {
 
     // MARK: Prompter commands
 
-    func perform(_ action: HotKeyAction) {
+    func perform(_ action: HotKeyAction, origin: String) {
         switch action {
-        case .playPause: togglePlay()
+        case .playPause: togglePlay(origin: origin)
         case .faster: changeSpeed(by: 5)
         case .slower: changeSpeed(by: -5)
         case .nextCue: engine.nextCue()
@@ -351,13 +432,26 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func togglePlay() {
-        guard hasDocument else { return }
-        // Starting from a hotkey with the prompter hidden would scroll text nobody can see.
-        if !engine.isPlaying, !prompterVisible, !NSApp.isActive {
+    /// Every way of starting playback comes through here or `play(origin:)`, and is
+    /// logged with where it came from (`log show --predicate 'subsystem == "app.eyeline.Eyeline"'`).
+    func togglePlay(origin: String) {
+        engine.isPlaying ? pause(origin: origin) : play(origin: origin)
+    }
+
+    func play(origin: String) {
+        guard hasDocument, !engine.isPlaying else { return }
+        Self.log.info("Play requested by \(origin, privacy: .public)")
+        // Starting from a shortcut with the prompter hidden would scroll text nobody can see.
+        if !prompterVisible, !NSApp.isActive {
             showPrompter()
         }
-        engine.togglePlay()
+        engine.play()
+    }
+
+    func pause(origin: String) {
+        guard engine.isPlaying else { return }
+        Self.log.info("Pause requested by \(origin, privacy: .public)")
+        engine.pause()
     }
 
     func changeSpeed(by delta: Double) {
@@ -383,13 +477,17 @@ final class AppModel: ObservableObject {
         prompterVisible = false
     }
 
-    /// Called by the window manager when a surface goes away on its own (Esc in full screen).
-    func prompterDidHide() {
-        prompterVisible = false
-    }
-
     func setMode(_ mode: PrompterMode) {
         prefs.mode = mode
+    }
+
+    func showMainWindow() {
+        if let action = openMainWindowAction {
+            action()
+        } else if let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) {
+            window.makeKeyAndOrderFront(nil)
+        }
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     // MARK: Preferences
@@ -404,6 +502,12 @@ final class AppModel: ObservableObject {
         }
         if old.hotKeys != prefs.hotKeys || old.hotKeysEnabled != prefs.hotKeysEnabled {
             registerHotKeys()
+        }
+        if old.controlChannelEnabled != prefs.controlChannelEnabled {
+            updateControlChannel()
+        }
+        if old.remoteVisible != prefs.remoteVisible {
+            windows.setRemoteVisible(prefs.remoteVisible)
         }
         if old.mode != prefs.mode, prompterVisible {
             windows.show(mode: prefs.mode)
@@ -428,7 +532,7 @@ final class AppModel: ObservableObject {
 
     func rememberPosition() {
         guard let path = currentURL?.path else { return }
-        let position = engine.position
+        let position = engine.targetPosition
         let atEnd = position >= engine.document.totalWeight - 0.01
         let stored = atEnd ? 0 : (position * 10).rounded() / 10
         if stored == 0 {
@@ -442,6 +546,42 @@ final class AppModel: ObservableObject {
         rememberPosition()
         saveWork?.cancel()
         prefs.save()
+    }
+
+    // MARK: Agents
+
+    var controlSocketPath: String { ControlChannel.socketPath }
+
+    /// Path of the MCP server binary inside this copy of the app.
+    var mcpServerPath: String {
+        Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/eyeline-mcp").path
+    }
+
+    var mcpServerInstalled: Bool {
+        FileManager.default.isExecutableFile(atPath: mcpServerPath)
+    }
+
+    private func updateControlChannel() {
+        controlServer?.stop()
+        controlServer = nil
+        agentClients = 0
+        agentChannelError = nil
+        guard prefs.controlChannelEnabled else { return }
+        let server = ControlServer(
+            handler: { tool, arguments in
+                let model = AppModel.shared
+                model.lastAgentCommand = (tool, Date())
+                return model.agent.run(tool, arguments)
+            },
+            onClientCountChanged: { count in
+                AppModel.shared.agentClients = count
+            })
+        do {
+            try server.start()
+            controlServer = server
+        } catch {
+            agentChannelError = String(describing: error)
+        }
     }
 
     // MARK: Hotkeys

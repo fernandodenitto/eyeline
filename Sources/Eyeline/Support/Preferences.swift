@@ -44,6 +44,19 @@ enum FontChoice: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum FloatingBackground: String, Codable, CaseIterable, Identifiable {
+    case glass, solid
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .glass: "Glass"
+        case .solid: "Solid Black"
+        }
+    }
+}
+
 enum TextAlignmentChoice: String, Codable, CaseIterable, Identifiable {
     case leading, center
 
@@ -59,7 +72,11 @@ struct Preferences: Codable, Equatable {
     var fullScreenDisplay = ""
     var notchWidth = 560.0
     var notchHeight = 300.0
+    var floatingBackground: FloatingBackground = .glass
     var floatingOpacity = 0.88
+    var remoteVisible = false
+    var remoteOrigin = ""
+    var clickTextToToggle = false
     var floatingFrames: [String: String] = [:]
     var floatingLastDisplay = ""
     var mirror = false
@@ -90,6 +107,10 @@ struct Preferences: Codable, Equatable {
     var positions: [String: Double] = [:]
     var lastFile = ""
     var inspectorVisible = true
+
+    // Agents (MCP)
+    var controlChannelEnabled = true
+    var allowAgentEdits = false
 
     // Shortcuts
     var hotKeys: [String: HotKeyCombo] = [:]

@@ -231,6 +231,53 @@ public struct ScriptDocument: Sendable, Equatable {
         return starts[index]
     }
 
+    /// How many spoken words lie before `position` (cues and their weight excluded).
+    public func spokenWordIndex(at position: Double) -> Int {
+        guard let index = blockIndex(at: position) else { return 0 }
+        var words = 0
+        for block in blocks[..<index] { words += block.wordCount }
+        let block = blocks[index]
+        if block.weight > 0 {
+            let fraction = min(max((position - starts[index]) / block.weight, 0), 1)
+            words += Int((fraction * Double(block.wordCount)).rounded(.down))
+        }
+        return min(words, spokenWordCount)
+    }
+
+    /// Position of the `occurrence`-th case-insensitive match of `query`, with the block
+    /// it is in. The position is interpolated inside the block by character offset.
+    public func matches(of query: String, limit: Int = .max) -> [(blockIndex: Int, position: Double, snippet: String)] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return [] }
+        var found: [(blockIndex: Int, position: Double, snippet: String)] = []
+        for (index, block) in blocks.enumerated() {
+            let text = block.plainText
+            var searchStart = text.startIndex
+            while found.count < limit,
+                  let range = text.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive], range: searchStart..<text.endIndex) {
+                let offset = text.distance(from: text.startIndex, to: range.lowerBound)
+                let fraction = text.isEmpty ? 0 : Double(offset) / Double(text.count)
+                let from = text.index(range.lowerBound, offsetBy: -40, limitedBy: text.startIndex) ?? text.startIndex
+                let to = text.index(range.upperBound, offsetBy: 60, limitedBy: text.endIndex) ?? text.endIndex
+                let snippet = (from > text.startIndex ? "…" : "") + text[from..<to] + (to < text.endIndex ? "…" : "")
+                found.append((index, starts[index] + fraction * block.weight, snippet.replacingOccurrences(of: "\n", with: " ")))
+                searchStart = range.upperBound
+            }
+            if found.count >= limit { break }
+        }
+        return found
+    }
+
+    /// The first slide cue whose number, or range of numbers, includes `slide`.
+    public func cueIndex(forSlide slide: Int) -> Int? {
+        cueIndices.firstIndex { blockIndex in
+            guard let cue = blocks[blockIndex].cue, cue.kind == .slide, let label = cue.slideLabel else { return false }
+            let parts = label.split(separator: "–").compactMap { Int($0) }
+            guard let first = parts.first else { return false }
+            return (first...(parts.last ?? first)).contains(slide)
+        }
+    }
+
     /// Text outline for debugging (`Eyeline --dump file.md`).
     public func outline(maxWidth: Int = 100) -> String {
         var lines: [String] = []
@@ -257,6 +304,11 @@ public struct ScriptDocument: Sendable, Equatable {
         }
         return lines.joined(separator: "\n")
     }
+}
+
+public enum EyelineInfo {
+    public static let version = "1.1.0"
+    public static let bundleIdentifier = "app.eyeline.Eyeline"
 }
 
 enum Fingerprint {

@@ -37,14 +37,10 @@ enum TimeFormat {
 }
 
 extension View {
-    /// The current system glass where the OS has it, a regular material otherwise.
-    @ViewBuilder
-    func glassSurface<S: Shape>(in shape: S) -> some View {
-        if #available(macOS 26.0, *) {
-            self.glassEffect(.regular, in: shape)
-        } else {
-            self.background(.regularMaterial, in: shape)
-                .overlay(shape.stroke(.separator, lineWidth: 0.5))
-        }
+    /// A small Liquid Glass capsule for a fact about the script: word count, target, cues.
+    func glassChip() -> some View {
+        self.padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .glassEffect(.regular, in: Capsule())
     }
 }

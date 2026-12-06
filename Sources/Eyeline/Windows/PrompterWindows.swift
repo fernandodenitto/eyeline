@@ -26,13 +26,55 @@ final class PrompterPanel: NSPanel {
     }
 }
 
-/// Creates and places the three prompter surfaces.
+/// Hosts a prompter surface. Clicks land on the first try even though the panel never
+/// becomes key, and pointer hover is reported whether or not Eyeline is the active app.
+final class PrompterHostingView<Content: View>: NSHostingView<Content> {
+    var hover: HoverState?
+    /// Transparent margins that should not count as "over the prompter".
+    var hoverMargin: (side: CGFloat, bottom: CGFloat) = (0, 0) {
+        didSet { updateTrackingAreas() }
+    }
+    private var hoverArea: NSTrackingArea?
+
+    required init(rootView: Content) {
+        super.init(rootView: rootView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        var rect = bounds.insetBy(dx: hoverMargin.side, dy: 0)
+        rect.size.height -= hoverMargin.bottom
+        if !isFlipped { rect.origin.y += hoverMargin.bottom }
+        let area = NSTrackingArea(rect: rect, options: [.mouseEnteredAndExited, .activeAlways], owner: self)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hover?.pointerEntered()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hover?.pointerExited()
+    }
+}
+
+/// Creates and places the prompter surfaces and the floating remote.
 final class PrompterWindows {
     private unowned let model: AppModel
     private let notchState = NotchState()
     private var notchPanel: PrompterPanel?
     private var floatingPanel: PrompterPanel?
     private var fullScreenPanel: PrompterPanel?
+    private var remotePanel: PrompterPanel?
+    private var floatingGlass: NSGlassEffectView?
+    private let hover = HoverState()
     private(set) var activeMode: PrompterMode?
     private var observers: [NSObjectProtocol] = []
     private var isRestoringFrame = false
@@ -98,7 +140,14 @@ final class PrompterWindows {
         if activeMode == .fullScreen, let panel = fullScreenPanel, let screen = fullScreenScreen {
             if panel.frame != screen.frame { panel.setFrame(screen.frame, display: true) }
         }
-        floatingPanel?.backgroundColor = NSColor.black.withAlphaComponent(model.prefs.floatingOpacity)
+        floatingPanel?.backgroundColor = floatingBackgroundColor
+        floatingGlass?.isHidden = model.prefs.floatingBackground != .glass
+    }
+
+    private var floatingBackgroundColor: NSColor {
+        model.prefs.floatingBackground == .glass
+            ? .clear
+            : NSColor.black.withAlphaComponent(model.prefs.floatingOpacity)
     }
 
     private func screensChanged() {
@@ -116,17 +165,18 @@ final class PrompterWindows {
 
     private func applyWindowFlags() {
         let prefs = model.prefs
-        for panel in [notchPanel, floatingPanel, fullScreenPanel].compactMap({ $0 }) {
+        for panel in [notchPanel, floatingPanel, fullScreenPanel, remotePanel].compactMap({ $0 }) {
             panel.sharingType = prefs.hideFromCapture ? .none : .readOnly
         }
         notchPanel?.ignoresMouseEvents = prefs.clickThrough
         floatingPanel?.ignoresMouseEvents = prefs.clickThrough
     }
 
-    private func makeHosting<Content: View>(_ view: Content) -> NSHostingView<Content> {
-        let hosting = NSHostingView(rootView: view)
+    private func makeHosting<Content: View>(_ view: Content, tracksHover: Bool = true) -> PrompterHostingView<Content> {
+        let hosting = PrompterHostingView(rootView: view)
         hosting.sizingOptions = []
         hosting.safeAreaRegions = []
+        if tracksHover { hosting.hover = hover }
         return hosting
     }
 
@@ -162,7 +212,9 @@ final class PrompterWindows {
             panel.backgroundColor = .clear
             panel.hasShadow = false
             panel.isMovable = false
-            panel.contentView = makeHosting(NotchSurface(model: model, engine: model.engine, state: notchState))
+            let hosting = makeHosting(NotchSurface(model: model, engine: model.engine, state: notchState, hover: hover))
+            hosting.hoverMargin = (notchMargin, notchMargin)
+            panel.contentView = hosting
             notchPanel = panel
         }
         layoutNotch(animated: false)
@@ -224,7 +276,29 @@ final class PrompterWindows {
             panel.hasShadow = true
             panel.minSize = CGSize(width: 320, height: 160)
             panel.appearance = NSAppearance(named: .darkAqua)
-            panel.contentView = makeHosting(PanelSurface(model: model, engine: model.engine, mode: .floating))
+            // AppKit glass behind the SwiftUI surface: a SwiftUI glassEffect as the root
+            // background of a resizable hosting view never settles its layout.
+            let container = NSView(frame: CGRect(x: 0, y: 0, width: 760, height: 380))
+            let glass = NSGlassEffectView(frame: container.bounds)
+            glass.autoresizingMask = [.width, .height]
+            glass.cornerRadius = 22
+            // Smoked, so white text keeps its contrast over a bright window.
+            glass.tintColor = NSColor.black.withAlphaComponent(0.5)
+            let hosting = makeHosting(PanelSurface(model: model, engine: model.engine, hover: hover, mode: .floating))
+            hosting.frame = container.bounds
+            hosting.autoresizingMask = [.width, .height]
+            container.addSubview(glass)
+            // The glass alone goes pale over a white window; this keeps white text readable.
+            let smoke = NSView(frame: container.bounds)
+            smoke.autoresizingMask = [.width, .height]
+            smoke.wantsLayer = true
+            smoke.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.42).cgColor
+            smoke.layer?.cornerRadius = 22
+            smoke.layer?.cornerCurve = .continuous
+            glass.contentView = smoke
+            container.addSubview(hosting)
+            panel.contentView = container
+            floatingGlass = glass
             floatingPanel = panel
 
             for name in [NSWindow.didMoveNotification, NSWindow.didEndLiveResizeNotification] {
@@ -233,7 +307,8 @@ final class PrompterWindows {
                 })
             }
         }
-        panel.backgroundColor = NSColor.black.withAlphaComponent(model.prefs.floatingOpacity)
+        panel.backgroundColor = floatingBackgroundColor
+        floatingGlass?.isHidden = model.prefs.floatingBackground != .glass
         restoreFloatingFrame(panel)
         panel.orderFrontRegardless()
     }
@@ -267,6 +342,56 @@ final class PrompterWindows {
         model.prefs.floatingLastDisplay = key
     }
 
+    // MARK: Remote
+
+    /// A small always-on-top pill with the transport controls, for a second display.
+    func setRemoteVisible(_ visible: Bool) {
+        guard visible else {
+            remotePanel?.orderOut(nil)
+            return
+        }
+        let panel: PrompterPanel
+        if let existing = remotePanel {
+            panel = existing
+        } else {
+            panel = PrompterPanel(
+                contentRect: CGRect(x: 0, y: 0, width: 480, height: 56),
+                styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            configureOverlay(panel, level: .statusBar)
+            panel.backgroundColor = .clear
+            panel.hasShadow = false
+            panel.isMovableByWindowBackground = true
+            let hosting = makeHosting(RemotePill(model: model, engine: model.engine), tracksHover: false)
+            panel.contentView = hosting
+            let size = hosting.fittingSize
+            panel.setContentSize(CGSize(width: max(size.width, 200), height: max(size.height, 44)))
+            panel.setAccessibilityTitle("Eyeline remote")
+            remotePanel = panel
+            observers.append(NotificationCenter.default.addObserver(
+                forName: NSWindow.didMoveNotification, object: panel, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.saveRemoteOrigin() }
+            })
+        }
+        let stored = NSPointFromString(model.prefs.remoteOrigin)
+        let storedFrame = CGRect(origin: stored, size: panel.frame.size)
+        if !model.prefs.remoteOrigin.isEmpty, NSScreen.screens.contains(where: { $0.frame.intersects(storedFrame) }) {
+            panel.setFrameOrigin(stored)
+        } else if let screen = NSScreen.main {
+            let visibleFrame = screen.visibleFrame
+            panel.setFrameOrigin(CGPoint(x: (visibleFrame.midX - panel.frame.width / 2).rounded(), y: visibleFrame.minY + 40))
+        }
+        applyWindowFlags()
+        panel.ignoresMouseEvents = false
+        panel.orderFrontRegardless()
+    }
+
+    private func saveRemoteOrigin() {
+        guard let panel = remotePanel, panel.isVisible else { return }
+        let value = NSStringFromPoint(panel.frame.origin)
+        if model.prefs.remoteOrigin != value { model.prefs.remoteOrigin = value }
+    }
+
     // MARK: Full screen
 
     private var fullScreenScreen: NSScreen? {
@@ -288,7 +413,7 @@ final class PrompterWindows {
             panel.hasShadow = false
             panel.allowsKey = true
             panel.becomesKeyOnlyIfNeeded = false
-            panel.contentView = makeHosting(PanelSurface(model: model, engine: model.engine, mode: .fullScreen))
+            panel.contentView = makeHosting(PanelSurface(model: model, engine: model.engine, hover: hover, mode: .fullScreen))
             panel.keyHandler = { [weak self] event in
                 self?.handleFullScreenKey(event) ?? false
             }
@@ -305,7 +430,7 @@ final class PrompterWindows {
         guard flags.isEmpty else { return false }
         switch event.keyCode {
         case 53: model.hidePrompter() // Esc
-        case 49: model.togglePlay() // Space
+        case 49: model.togglePlay(origin: "full-screen key") // Space
         case 126: model.changeSpeed(by: 5)
         case 125: model.changeSpeed(by: -5)
         case 124: model.engine.nextCue()

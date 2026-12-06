@@ -36,7 +36,7 @@ extension RenderedBlock {
 
     /// Rasterises the block once. Scrolling then only moves the resulting bitmap, which
     /// is what keeps a long take cheap while a screen recorder is running.
-    func image(size: CGSize, scale: CGFloat, mirrored: Bool) -> CGImage? {
+    func image(size: CGSize, scale: CGFloat, mirrored: Bool, shadow: Bool = false) -> CGImage? {
         let pixelWidth = Int((size.width * scale).rounded(.up))
         let pixelHeight = Int((size.height * scale).rounded(.up))
         guard pixelWidth > 0, pixelHeight > 0,
@@ -52,6 +52,10 @@ extension RenderedBlock {
 
         let previous = NSGraphicsContext.current
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+        if shadow {
+            // Baked into the bitmap, so it costs nothing while scrolling.
+            context.setShadow(offset: .zero, blur: 5 * scale, color: NSColor(white: 0, alpha: 0.85).cgColor)
+        }
         draw(size: size, mirrored: mirrored, in: context)
         NSGraphicsContext.current = previous
         return context.makeImage()
@@ -324,7 +328,8 @@ final class PrompterTextView: NSView {
             layer.position = frame.origin
             layer.contentsScale = scale
             layer.contentsGravity = .resize
-            layer.contents = rendered[key].image(size: frame.size, scale: scale, mirrored: style.mirrored)
+            layer.contents = rendered[key].image(
+                size: frame.size, scale: scale, mirrored: style.mirrored, shadow: style.textShadow)
             content.addSublayer(layer)
             live[key] = layer
         }
@@ -367,6 +372,32 @@ final class PrompterTextView: NSView {
         link = nil
         engine?.detach(self)
         engine = nil
+    }
+
+    // MARK: Click to play or pause (opt-in)
+
+    /// Set by the surface that owns this view. Called for a click that was not a drag.
+    var onClick: (() -> Void)?
+    private var mouseDownLocation: CGPoint?
+
+    private var handlesClicks: Bool { style.clickToToggle && onClick != nil }
+
+    /// Clicks count even though the panel is never the key window.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    /// With click-to-toggle off, dragging the text still moves the floating panel.
+    override var mouseDownCanMoveWindow: Bool { !handlesClicks }
+
+    override func mouseDown(with event: NSEvent) {
+        guard handlesClicks else { return super.mouseDown(with: event) }
+        mouseDownLocation = event.locationInWindow
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard handlesClicks, let start = mouseDownLocation else { return super.mouseUp(with: event) }
+        mouseDownLocation = nil
+        let end = event.locationInWindow
+        if hypot(end.x - start.x, end.y - start.y) < 4 { onClick?() }
     }
 
     // MARK: Manual scrolling

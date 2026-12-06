@@ -172,6 +172,16 @@ public enum ScriptParser {
                     continue
                 }
 
+                // Cue opening a bold run: `**[Slide 3] Targets.** The guide says …`. The
+                // bracket is the cue; the rest of the bold run is spoken.
+                if let match = trimmed.firstMatch(of: /^\*\*\[([^\]]+)\]\s*([^(\s*].*)$/) {
+                    flushParagraph()
+                    append(.cue(ScriptParser.cue(from: String(match.1))), words: 0)
+                    paragraph.append("**" + String(match.2))
+                    index += 1
+                    continue
+                }
+
                 // Blockquote.
                 if trimmed.hasPrefix(">") {
                     flushParagraph()

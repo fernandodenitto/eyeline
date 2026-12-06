@@ -15,6 +15,10 @@ struct PrompterStyle: Equatable {
     var horizontalPadding: CGFloat = 22
     /// Space kept clear above the text (the notch's ear strip).
     var topInset: CGFloat = 0
+    /// Draw a soft dark halo behind the glyphs, for text over glass.
+    var textShadow = false
+    /// A click on the text plays or pauses.
+    var clickToToggle = false
 
     /// Height of one line of body text, used for the focus band and wheel steps.
     var lineHeight: CGFloat { (fontSize * 1.2 + fontSize * (lineSpacing - 1)).rounded() }

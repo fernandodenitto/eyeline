@@ -30,7 +30,14 @@ struct InspectorView: View {
                             .foregroundStyle(.secondary)
                     }
                 case .floating:
-                    LabeledSlider("Opacity", value: $model.prefs.floatingOpacity, range: 0.3...1, step: 0.02, percent: true)
+                    Picker("Background", selection: $model.prefs.floatingBackground) {
+                        Text("Glass").tag(FloatingBackground.glass)
+                        Text("Solid black").tag(FloatingBackground.solid)
+                    }
+                    .help("Glass lets the desktop show through, smoked for contrast. Solid black is the most legible.")
+                    if model.prefs.floatingBackground == .solid {
+                        LabeledSlider("Opacity", value: $model.prefs.floatingOpacity, range: 0.3...1, step: 0.02, percent: true)
+                    }
                     Text("Drag the panel anywhere and resize it from its edges. Its place is remembered for each display.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -40,9 +47,14 @@ struct InspectorView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                Toggle("Floating remote", isOn: $model.prefs.remoteVisible)
+                    .help("A small pill of controls that stays on top. Drag it by its handle, for example to a second display.")
                 Toggle("Mirror for teleprompter glass", isOn: $model.prefs.mirror)
                 Toggle("Click-through", isOn: $model.prefs.clickThrough)
-                    .help("The prompter ignores the mouse, so it never blocks what is under it. Turn it off to scroll or move the panel.")
+                    .help("The prompter ignores the mouse, so it never blocks what is under it. Its hover controls and click-to-pause need this off; shortcuts, the menu bar and the floating remote keep working.")
+                Toggle("Click the text to play or pause", isOn: $model.prefs.clickTextToToggle)
+                    .disabled(model.prefs.clickThrough)
+                    .help("A click anywhere on the prompter text toggles playback. Dragging still moves the floating panel.")
                 Toggle("Hide from screen capture", isOn: $model.prefs.hideFromCapture)
                 Text("Asks macOS to leave the prompter out of screenshots and recordings. Not every recorder honours this: do a short test recording first.")
                     .font(.caption)
@@ -93,6 +105,9 @@ struct InspectorView: View {
             }
         }
         .formStyle(.grouped)
+        // Keep the grouped cards off the column edges and give the sections room.
+        .contentMargins(.horizontal, 14, for: .scrollContent)
+        .contentMargins(.vertical, 12, for: .scrollContent)
     }
 }
 
@@ -124,7 +139,7 @@ struct LabeledSlider: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(title)
                 Spacer()
@@ -141,6 +156,7 @@ struct LabeledSlider: View {
                 .accessibilityLabel(title)
                 .accessibilityValue(formatted)
         }
+        .padding(.vertical, 3)
     }
 }
 

@@ -45,10 +45,13 @@ final class PrompterEngine: ObservableObject {
     private var hasStarted = false
     private var pausedAtCue = false
     private var lastTick: CFTimeInterval?
+    private var fallback: Timer?
     private var glide: (from: Double, to: Double, time: Double, duration: Double)?
     private let surfaces = NSHashTable<PrompterTextView>.weakObjects()
 
     var isPlaying: Bool { phase != .paused }
+    /// Where the position is, or where it is gliding to.
+    var targetPosition: Double { glide?.to ?? position }
     private var isActive: Bool { phase != .paused || glide != nil }
 
     // MARK: Surfaces
@@ -244,6 +247,20 @@ final class PrompterEngine: ObservableObject {
     private func updateTicking() {
         let active = isActive
         if !active { lastTick = nil }
+        // Display links stop while a window is hidden or covered, and there may be no
+        // surface on screen at all (an agent pressing play with the prompter hidden).
+        // This slow timer keeps time moving then; when a link is running its timestamps
+        // are ahead of the timer's, so the timer's ticks are dropped as "no time passed".
+        if active, fallback == nil {
+            let timer = Timer(timeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.tick(CACurrentMediaTime()) }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            fallback = timer
+        } else if !active {
+            fallback?.invalidate()
+            fallback = nil
+        }
         for surface in surfaces.allObjects {
             surface.setTicking(active)
         }

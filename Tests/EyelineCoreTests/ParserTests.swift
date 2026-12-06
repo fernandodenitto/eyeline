@@ -218,3 +218,129 @@ import Testing
         #expect(DurationParser.seconds(from: "soon") == nil)
     }
 }
+
+@Suite struct CueFormTests {
+    private func cues(_ text: String) -> [Cue] {
+        let document = ScriptParser.parse(text)
+        return document.cueIndices.compactMap { document.blocks[$0].cue }
+    }
+
+    @Test func cueOpeningABoldRun() {
+        let document = ScriptParser.parse("""
+        **[Slide 3] Targets, the favourite part.** The guide says a target
+        is a place to deploy to.
+
+        **[Slide 5 — audit logs]** 📖 *Theory: read this* aloud.
+        """)
+        #expect(document.blocks.count == 4)
+        #expect(document.blocks[0].cue == Cue(kind: .slide, raw: "Slide 3", slideLabel: "3", title: ""))
+        guard case .paragraph(let runs) = document.blocks[1].kind else { Issue.record("not a paragraph"); return }
+        #expect(runs == [InlineRun("Targets, the favourite part.", .bold), InlineRun(" The guide says a target is a place to deploy to.")])
+        #expect(!document.blocks[1].plainText.contains("Slide"))
+        #expect(document.blocks[2].cue?.title == "audit logs")
+        #expect(document.blocks[3].plainText == "📖 Theory: read this aloud.")
+    }
+
+    @Test func boldRunSpanningWrappedLines() {
+        let document = ScriptParser.parse("**[Slide 2] A heading that\nwraps onto a second line.** Then speech.")
+        #expect(document.blocks.count == 2)
+        guard case .paragraph(let runs) = document.blocks[1].kind else { Issue.record("not a paragraph"); return }
+        #expect(runs.first == InlineRun("A heading that wraps onto a second line.", .bold))
+    }
+
+    @Test func boldLinkIsNotACue() {
+        let document = ScriptParser.parse("**[the docs](https://example.com) matter** a lot.")
+        #expect(document.cueIndices.isEmpty)
+        #expect(document.blocks[0].plainText == "the docs matter a lot.")
+    }
+
+    @Test func rangeCues() {
+        let found = cues("""
+        **[Slides 1–2 — Title, then Compute for everyone else]**
+
+        **[Slides 4–5 — the gap map]**
+
+        **[Slides 2–3 — What the buttons do; What a refresh can lose]**
+
+        **[Slides 1–3 — Title, then more — then screen: this lesson's notebook]**
+        """)
+        #expect(found.map(\.slideLabel) == ["1–2", "4–5", "2–3", "1–3"])
+        #expect(found.allSatisfy { $0.kind == .slide })
+        #expect(found[0].title == "Title, then Compute for everyone else")
+        #expect(found[3].title == "Title, then more — then screen: this lesson's notebook")
+        #expect(found[1].summary == "Slides 4–5 — the gap map")
+    }
+
+    @Test func returnAndCombinedCues() {
+        let found = cues("""
+        **[Slide 1 — Title]**
+
+        **[Slide 2 — back to: Three triggers, one judgment]**
+
+        **[Slide 3 — still: the teaser]**
+
+        **[Slide 3 — Four nodes, one derived order — then screen: Run pipeline]**
+
+        **[Back to the notebook]**
+
+        **[Screen: back on the job]**
+        """)
+        #expect(found.map(\.kind) == [.slide, .slide, .slide, .slide, .screen, .screen])
+        #expect(found[1].title == "back to: Three triggers, one judgment")
+        #expect(found[3].title == "Four nodes, one derived order — then screen: Run pipeline")
+        #expect(found[5].title == "Back on the job")
+    }
+
+    @Test func slideLookupHandlesRangesAndRepeats() {
+        let document = ScriptParser.parse("""
+        **[Slides 1–2 — opening]**
+
+        One.
+
+        **[Slide 4]**
+
+        Two.
+
+        **[Slide 2 — back to: opening]**
+
+        Three.
+
+        **[Slides 4–6]**
+
+        Four.
+        """)
+        // Slide numbers are not monotonic: lookups return the first cue that shows the slide.
+        #expect(document.cueIndex(forSlide: 1) == 0)
+        #expect(document.cueIndex(forSlide: 2) == 0)
+        #expect(document.cueIndex(forSlide: 4) == 1)
+        #expect(document.cueIndex(forSlide: 5) == 3)
+        #expect(document.cueIndex(forSlide: 9) == nil)
+        // Stepping through cues follows script order, whatever the numbers say.
+        var position = 0.0
+        var visited: [String] = []
+        while let next = document.nextCueIndex(after: position) {
+            visited.append(document.blocks[next].cue?.slideLabel ?? "")
+            position = document.starts[next]
+        }
+        #expect(visited == ["4", "2", "4–6"])
+    }
+
+    @Test func inlineDirectionsInsideParagraphs() {
+        let document = ScriptParser.parse("Look here. *[Screen: the `jobs` page]* Now click run, *[Walkthrough]* slowly.")
+        #expect(document.cueIndices.isEmpty)
+        #expect(document.blocks[0].wordCount == 6)
+    }
+
+    @Test func searchAndWordIndex() {
+        let document = ScriptParser.parse("**[Slide 1]**\n\nAlpha beta gamma delta.\n\nEpsilon zeta eta theta, and Beta again.")
+        let matches = document.matches(of: "beta")
+        #expect(matches.count == 2)
+        #expect(matches[0].blockIndex == 1)
+        #expect(matches[1].blockIndex == 2)
+        #expect(matches[0].position > document.starts[1] && matches[0].position < document.starts[2])
+        #expect(document.matches(of: "nothing").isEmpty)
+        #expect(document.spokenWordIndex(at: 0) == 0)
+        #expect(document.spokenWordIndex(at: document.starts[2]) == 4)
+        #expect(document.spokenWordIndex(at: document.totalWeight) == 11)
+    }
+}

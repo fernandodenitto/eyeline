@@ -4,6 +4,7 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pending: [URL] = []
     private var started = false
+    private var previewWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // `open Eyeline.app --args path/to/script.md`
@@ -26,8 +27,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 model.showPrompter()
             }
         }
+        debugLaunch(arguments)
+
+        // The only way a launch starts playback. Restored state is always paused.
         if arguments.contains("--play"), model.hasDocument {
-            model.engine.play()
+            model.play(origin: "launch argument --play")
+        }
+    }
+
+    /// Switches for screenshots and manual testing; see README ▸ Building.
+    private func debugLaunch(_ arguments: [String]) {
+        if arguments.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+        if let flag = arguments.firstIndex(of: "--settings") {
+            if arguments.indices.contains(flag + 1), !arguments[flag + 1].hasPrefix("-") {
+                AppModel.shared.settingsTab = arguments[flag + 1]
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                NSApp.activate(ignoringOtherApps: true)
+                AppModel.shared.openSettingsAction?()
+            }
+        }
+        // The menu bar popover cannot be opened from code, so this shows its content in a
+        // plain window instead.
+        if arguments.contains("--preview-menu-bar") {
+            let model = AppModel.shared
+            let window = NSWindow(
+                contentRect: CGRect(x: 0, y: 0, width: 340, height: 300),
+                styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.title = "Menu bar remote"
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: MenuBarRemote(model: model, engine: model.engine))
+            window.center()
+            window.orderFrontRegardless()
+            previewWindow = window
         }
     }
 
@@ -41,7 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        AppModel.shared.saveNow()
+        AppModel.shared.shutDown()
     }
 
     /// The prompter panels and the menu bar item outlive the main window.
@@ -58,8 +90,9 @@ struct EyelineApp: App {
         Window("Eyeline", id: "main") {
             ContentView(model: model)
                 .tint(Theme.amber)
+                .background(MainWindowOpener(model: model))
         }
-        .defaultSize(width: 1180, height: 760)
+        .defaultSize(width: 1320, height: 820)
         .commands { EyelineCommands(model: model) }
 
         Settings {
@@ -68,12 +101,12 @@ struct EyelineApp: App {
         }
 
         MenuBarExtra {
-            MenuBarContent(model: model)
+            MenuBarRemote(model: model, engine: model.engine)
         } label: {
             Image(systemName: model.isPlaying ? "text.line.first.and.arrowtriangle.forward" : "text.alignleft")
                 .accessibilityLabel("Eyeline")
         }
-        .menuBarExtraStyle(.menu)
+        .menuBarExtraStyle(.window)
     }
 }
 
@@ -105,7 +138,7 @@ struct EyelineCommands: Commands {
         }
 
         CommandMenu("Prompter") {
-            Button(model.isPlaying ? "Pause" : "Play") { model.togglePlay() }
+            Button(model.isPlaying ? "Pause" : "Play") { model.togglePlay(origin: "menu") }
                 .keyboardShortcut(.return)
             Button("Restart from the Top") { model.engine.restart() }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
@@ -169,53 +202,189 @@ struct EyelineCommands: Commands {
     }
 }
 
-struct MenuBarContent: View {
+/// Hands the model a way to reopen the main window from places with no SwiftUI
+/// environment: the prompter panels, the remote, the agent channel.
+struct MainWindowOpener: View {
     @ObservedObject var model: AppModel
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .onAppear {
+                model.openMainWindowAction = { openWindow(id: "main") }
+                model.openSettingsAction = { openSettings() }
+            }
+    }
+}
+
+/// The menu bar item: a small remote for the prompter.
+struct MenuBarRemote: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var engine: PrompterEngine
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        if model.hasDocument {
-            Text(model.displayTitle)
+        let status = engine.status
+        VStack(alignment: .leading, spacing: 12) {
+            header(status)
+            if model.hasDocument {
+                transport(status)
+                speed
+                Picker("Mode", selection: $model.prefs.mode) {
+                    ForEach(PrompterMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityLabel("Prompter mode")
+                HStack(spacing: 8) {
+                    Button(model.prompterVisible ? "Hide Prompter" : "Show Prompter") { model.togglePrompter() }
+                        .buttonStyle(.glass)
+                    Spacer()
+                    Toggle("Pause at cues", isOn: $model.prefs.pauseAtCues)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .fixedSize()
+                }
+                lessonRow
+            } else {
+                HStack {
+                    Button("Open File…") { showMainWindow(); model.chooseFile() }
+                    Button("Open Folder…") { showMainWindow(); model.chooseFolder() }
+                    Button("Sample") { model.openSample() }
+                }
+                .buttonStyle(.glass)
+            }
             Divider()
-            Button(model.isPlaying ? "Pause" : "Play") { model.togglePlay() }
-            Button("Next Cue") { model.engine.nextCue() }
-            Button("Previous Cue") { model.engine.previousCue() }
-            Button("Back One Paragraph") { model.engine.backOneParagraph() }
-            Button("Restart from the Top") { model.engine.restart() }
-            Divider()
-            Button("Faster (\(Int(model.prefs.wpm) + 5) wpm)") { model.changeSpeed(by: 5) }
-            Button("Slower (\(Int(model.prefs.wpm) - 5) wpm)") { model.changeSpeed(by: -5) }
-            Divider()
-            Button(model.prompterVisible ? "Hide Prompter" : "Show Prompter") { model.togglePrompter() }
-            Picker("Mode", selection: $model.prefs.mode) {
-                ForEach(PrompterMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
+            HStack(spacing: 8) {
+                Button("Open Eyeline") { showMainWindow() }
+                SettingsLink { Text("Settings…") }
+                Spacer()
+                Button("Quit") { NSApp.terminate(nil) }
+                    .keyboardShortcut("q")
+            }
+            .buttonStyle(.glass)
+            .controlSize(.small)
+        }
+        .padding(14)
+        .frame(width: 340)
+        .tint(Theme.amber)
+    }
+
+    private func header(_ status: PrompterStatus) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(model.hasDocument ? model.displayTitle : "No script open")
+                .font(.headline)
+                .lineLimit(2)
+            if model.hasDocument {
+                ProgressView(value: status.progress)
+                    .progressViewStyle(.linear)
+                    .accessibilityLabel("Progress")
+                HStack {
+                    Text(TimeFormat.clock(status.elapsed))
+                    Spacer()
+                    Text("−" + TimeFormat.clock(status.remaining))
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                Group {
+                    if status.finished {
+                        Text("End of script")
+                    } else if status.pausedAtCue {
+                        Text("Paused at cue: \(status.currentCue ?? "")")
+                    } else if let next = status.nextCue {
+                        Text("Next: \(next)")
+                    } else {
+                        Text("No more cues")
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
+        }
+    }
+
+    private func transport(_ status: PrompterStatus) -> some View {
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
+                Spacer(minLength: 0)
+                round("backward.end.fill", "Restart from the top") { engine.restart() }
+                round("backward.frame.fill", "Previous cue") { engine.previousCue() }
+                round("arrow.uturn.backward", "Back one paragraph") { engine.backOneParagraph() }
+                Button {
+                    model.togglePlay(origin: "menu bar")
+                } label: {
+                    Image(systemName: status.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 20, weight: .bold))
+                        .frame(width: 52, height: 52)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.black)
+                .background(Theme.amber, in: Circle())
+                .help(status.isPlaying ? "Pause" : "Play")
+                .accessibilityLabel(status.isPlaying ? "Pause" : "Play")
+                round("forward.frame.fill", "Next cue") { engine.nextCue() }
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    private var speed: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "tortoise.fill").foregroundStyle(.secondary).accessibilityHidden(true)
+            Slider(value: Binding(
+                get: { model.prefs.wpm },
+                set: { model.prefs.wpm = ($0 / 5).rounded() * 5 }), in: 60...260)
+                .accessibilityLabel("Speed")
+                .accessibilityValue("\(Int(model.prefs.wpm)) words per minute")
+            Image(systemName: "hare.fill").foregroundStyle(.secondary).accessibilityHidden(true)
+            Text("\(Int(model.prefs.wpm)) wpm")
+                .font(.callout.monospacedDigit())
+                .frame(width: 62, alignment: .trailing)
+        }
+    }
+
+    @ViewBuilder
+    private var lessonRow: some View {
+        if model.canStepLesson || model.currentURL != nil {
+            HStack(spacing: 8) {
+                if model.canStepLesson {
+                    Button { model.stepLesson(by: -1) } label: { Image(systemName: "chevron.up") }
+                        .help("Previous lesson")
+                        .accessibilityLabel("Previous lesson")
+                    Button { model.stepLesson(by: 1) } label: { Image(systemName: "chevron.down") }
+                        .help("Next lesson")
+                        .accessibilityLabel("Next lesson")
+                }
+                Spacer()
+                if model.currentURL != nil {
+                    Toggle("Recorded", isOn: Binding(
+                        get: { model.isRecorded(model.currentURL) },
+                        set: { _ in model.toggleRecorded() }))
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
                 }
             }
-            .pickerStyle(.inline)
-            Toggle("Pause at Cues", isOn: $model.prefs.pauseAtCues)
-            Toggle("Click-Through", isOn: $model.prefs.clickThrough)
-            if model.canStepLesson {
-                Divider()
-                Button("Next Lesson") { model.stepLesson(by: 1) }
-                Button("Previous Lesson") { model.stepLesson(by: -1) }
-            }
-            if model.currentURL != nil {
-                Toggle("Recorded", isOn: Binding(
-                    get: { model.isRecorded(model.currentURL) },
-                    set: { _ in model.toggleRecorded() }))
-            }
-        } else {
-            Text("No script open")
-            Button("Open File…") { showMainWindow(); model.chooseFile() }
-            Button("Open Folder…") { showMainWindow(); model.chooseFolder() }
+            .buttonStyle(.glass)
         }
-        Divider()
-        Button("Open Eyeline") { showMainWindow() }
-        SettingsLink { Text("Settings…") }
-        Divider()
-        Button("Quit Eyeline") { NSApp.terminate(nil) }
-            .keyboardShortcut("q")
+    }
+
+    private func round(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .frame(width: 36, height: 36)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Circle())
+        .help(label)
+        .accessibilityLabel(label)
     }
 
     private func showMainWindow() {

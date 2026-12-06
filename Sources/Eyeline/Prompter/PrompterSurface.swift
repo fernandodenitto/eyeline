@@ -6,14 +6,17 @@ struct PrompterText: NSViewRepresentable {
     let document: ScriptDocument
     let style: PrompterStyle
     let engine: PrompterEngine
+    var onClick: (() -> Void)?
 
     func makeNSView(context: Context) -> PrompterTextView {
         let view = PrompterTextView()
+        view.onClick = onClick
         view.configure(document: document, style: style, engine: engine)
         return view
     }
 
     func updateNSView(_ view: PrompterTextView, context: Context) {
+        view.onClick = onClick
         view.configure(document: document, style: style, engine: engine)
     }
 
@@ -139,7 +142,10 @@ struct CountdownOverlay: View {
 struct PanelSurface: View {
     @ObservedObject var model: AppModel
     @ObservedObject var engine: PrompterEngine
+    @ObservedObject var hover: HoverState
     let mode: PrompterMode
+
+    private var usesGlass: Bool { mode == .floating && model.prefs.floatingBackground == .glass }
 
     var body: some View {
         let status = engine.status
@@ -153,20 +159,206 @@ struct PanelSurface: View {
                 RemainingLabel(status: status)
             }
             .font(.system(size: mode == .fullScreen ? 15 : 11.5, weight: .semibold, design: .rounded))
-            .padding(.horizontal, mode == .fullScreen ? 28 : 14)
-            .frame(height: mode == .fullScreen ? 44 : 28)
+            .shadow(color: .black.opacity(usesGlass ? 0.8 : 0), radius: 3)
+            .padding(.horizontal, mode == .fullScreen ? 28 : 16)
+            .frame(height: mode == .fullScreen ? 44 : 30)
             .mirrored(mirror)
 
-            PrompterText(document: model.document, style: model.style(for: mode), engine: engine)
+            PrompterText(document: model.document, style: model.style(for: mode), engine: engine,
+                         onClick: { model.togglePlay(origin: "click on text") })
                 .overlay(CountdownOverlay(value: status.countdown))
 
             ProgressLine(progress: status.progress)
                 .padding(.horizontal, mode == .fullScreen ? 28 : 16)
-                .padding(.bottom, mode == .fullScreen ? 16 : 9)
+                .padding(.bottom, mode == .fullScreen ? 16 : 10)
                 .mirrored(mirror)
         }
-        .background(mode == .fullScreen ? Color.black : Color.clear)
+        .overlay(alignment: .bottom) {
+            HoverControls(model: model, engine: engine, hover: hover, compact: false)
+                .padding(.bottom, mode == .fullScreen ? 34 : 18)
+        }
+        .background {
+            // The floating panel's background (glass or solid) belongs to its window.
+            if mode == .fullScreen { Color.black }
+        }
         .ignoresSafeArea()
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+// MARK: Hover controls
+
+/// Whether the pointer is over a prompter surface. Fed by an AppKit tracking area, which
+/// keeps reporting while another app is active (SwiftUI's `onHover` does not).
+final class HoverState: ObservableObject {
+    /// `--pin-controls` keeps the strip visible, for screenshots and testing.
+    static let pinned = CommandLine.arguments.contains("--pin-controls")
+
+    @Published private(set) var visible = HoverState.pinned
+    private var hideWork: DispatchWorkItem?
+
+    func pointerEntered() {
+        hideWork?.cancel()
+        hideWork = nil
+        if !visible { visible = true }
+    }
+
+    func pointerExited() {
+        hideWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !HoverState.pinned else { return }
+            self.visible = false
+        }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+    }
+}
+
+/// The control strip, shown only while the pointer is over the surface.
+struct HoverControls: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var engine: PrompterEngine
+    @ObservedObject var hover: HoverState
+    let compact: Bool
+
+    var body: some View {
+        ZStack {
+            if hover.visible {
+                ControlStrip(model: model, engine: engine, showsTimes: !compact, showsHide: true)
+                    .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottom)))
+            }
+        }
+        .animation(.spring(response: 0.3, dampingFraction: 0.82), value: hover.visible)
+    }
+}
+
+/// Glass buttons for driving the prompter without the main window: cue stepping, back one
+/// paragraph, play/pause, speed, times and a short menu.
+struct ControlStrip: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var engine: PrompterEngine
+    var showsTimes = true
+    var showsHide = true
+
+    private let height: CGFloat = 36
+
+    var body: some View {
+        let status = engine.status
+        GlassEffectContainer(spacing: 6) {
+            HStack(spacing: 6) {
+                HStack(spacing: 0) {
+                    icon("backward.frame.fill", "Previous cue") { engine.previousCue() }
+                    icon("arrow.uturn.backward", "Back one paragraph") { engine.backOneParagraph() }
+                    Button {
+                        model.togglePlay(origin: "control strip")
+                    } label: {
+                        Image(systemName: status.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.black)
+                            .frame(width: 30, height: 30)
+                            .background(Theme.amber, in: Circle())
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 4)
+                    .help(status.isPlaying ? "Pause" : "Play")
+                    .accessibilityLabel(status.isPlaying ? "Pause" : "Play")
+                    icon("forward.frame.fill", "Next cue") { engine.nextCue() }
+                }
+                .padding(.horizontal, 5)
+                .frame(height: height)
+                .glassEffect(.regular.interactive(), in: Capsule())
+
+                HStack(spacing: 0) {
+                    icon("minus", "Slower") { model.changeSpeed(by: -5) }
+                    Text("\(Int(model.prefs.wpm))")
+                        .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
+                        .frame(width: 30)
+                        .accessibilityLabel("\(Int(model.prefs.wpm)) words per minute")
+                    icon("plus", "Faster") { model.changeSpeed(by: 5) }
+                }
+                .padding(.horizontal, 3)
+                .frame(height: height)
+                .glassEffect(.regular.interactive(), in: Capsule())
+
+                if showsTimes {
+                    Text("\(TimeFormat.clock(status.elapsed))  ·  −\(TimeFormat.clock(status.remaining))")
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded).monospacedDigit())
+                        .padding(.horizontal, 12)
+                        .frame(height: height)
+                        .glassEffect(.regular, in: Capsule())
+                        .accessibilityLabel("Elapsed \(TimeFormat.spoken(status.elapsed)), \(TimeFormat.spoken(status.remaining)) remaining")
+                }
+
+                Menu {
+                    Picker("Mode", selection: $model.prefs.mode) {
+                        ForEach(PrompterMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    Toggle("Pause at Cues", isOn: $model.prefs.pauseAtCues)
+                    Toggle("Mirror Text", isOn: $model.prefs.mirror)
+                    Toggle("Floating Remote", isOn: $model.prefs.remoteVisible)
+                    Divider()
+                    Button("Restart from the Top") { engine.restart() }
+                    if showsHide {
+                        Button("Hide Prompter") { model.hidePrompter() }
+                    } else {
+                        Button(model.prompterVisible ? "Hide Prompter" : "Show Prompter") { model.togglePrompter() }
+                    }
+                    Button("Open Eyeline") { model.showMainWindow() }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 13, weight: .bold))
+                        .frame(width: height, height: height)
+                        .contentShape(Circle())
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .glassEffect(.regular.interactive(), in: Circle())
+                .help("More")
+                .accessibilityLabel("More controls")
+            }
+        }
+        .foregroundStyle(.white)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func icon(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .frame(width: 30, height: 30)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+}
+
+/// The floating remote: the same controls in a pill that can be parked anywhere.
+struct RemotePill: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var engine: PrompterEngine
+
+    var body: some View {
+        HStack(spacing: 8) {
+            // Not a control, so dragging here moves the pill.
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(.white.opacity(0.7))
+                .frame(width: 28, height: 36)
+                .glassEffect(.regular, in: Capsule())
+                .help("Drag to move")
+                .accessibilityHidden(true)
+            ControlStrip(model: model, engine: engine, showsTimes: true, showsHide: false)
+        }
+        .padding(10)
+        .fixedSize()
         .environment(\.colorScheme, .dark)
     }
 }
@@ -214,6 +406,7 @@ struct NotchSurface: View {
     @ObservedObject var model: AppModel
     @ObservedObject var engine: PrompterEngine
     @ObservedObject var state: NotchState
+    @ObservedObject var hover: HoverState
 
     var body: some View {
         let expanded = state.expanded
@@ -258,7 +451,8 @@ struct NotchSurface: View {
             .frame(height: state.notch.size.height)
             .mirrored(mirror)
 
-            PrompterText(document: model.document, style: model.style(for: .notch), engine: engine)
+            PrompterText(document: model.document, style: model.style(for: .notch), engine: engine,
+                         onClick: { model.togglePlay(origin: "click on text") })
                 .overlay(CountdownOverlay(value: status.countdown).scaleEffect(0.8))
 
             NextCueLabel(status: status, resumeHint: model.prefs.combo(for: .playPause)?.display)
@@ -274,5 +468,10 @@ struct NotchSurface: View {
                 .mirrored(mirror)
         }
         .padding(.horizontal, NotchState.flare)
+        // The reading surface stays opaque black; only these controls are glass.
+        .overlay(alignment: .bottom) {
+            HoverControls(model: model, engine: engine, hover: hover, compact: state.size.width < 500)
+                .padding(.bottom, 10)
+        }
     }
 }
