@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Eyeline app icon, vector master. 1024 x 1024 canvas, macOS icon grid:
+  824 x 824 continuous-corner shape centred at (512, 512).
+  The shape is a superellipse |x/412|^5 + |y/412|^5 = 1 sampled at 96 points.
+  Rebuild every raster with: Design/icon/build-icon.sh
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <path id="shape" d="M924.0,512.0 L923.6,650.4 L922.6,694.5 L920.8,726.3 L918.3,751.9 L915.1,773.7 L911.2,792.6 L906.4,809.3 L901.0,824.2 L894.7,837.7 L887.6,849.8 L879.6,860.8 L870.7,870.7 L860.8,879.6 L849.8,887.6 L837.7,894.7 L824.2,901.0 L809.3,906.4 L792.6,911.2 L773.7,915.1 L751.9,918.3 L726.3,920.8 L694.5,922.6 L650.4,923.6 L512.0,924.0 L373.6,923.6 L329.5,922.6 L297.7,920.8 L272.1,918.3 L250.3,915.1 L231.4,911.2 L214.7,906.4 L199.8,901.0 L186.3,894.7 L174.2,887.6 L163.2,879.6 L153.3,870.7 L144.4,860.8 L136.4,849.8 L129.3,837.7 L123.0,824.2 L117.6,809.3 L112.8,792.6 L108.9,773.7 L105.7,751.9 L103.2,726.3 L101.4,694.5 L100.4,650.4 L100.0,512.0 L100.4,373.6 L101.4,329.5 L103.2,297.7 L105.7,272.1 L108.9,250.3 L112.8,231.4 L117.6,214.7 L123.0,199.8 L129.3,186.3 L136.4,174.2 L144.4,163.2 L153.3,153.3 L163.2,144.4 L174.2,136.4 L186.3,129.3 L199.8,123.0 L214.7,117.6 L231.4,112.8 L250.3,108.9 L272.1,105.7 L297.7,103.2 L329.5,101.4 L373.6,100.4 L512.0,100.0 L650.4,100.4 L694.5,101.4 L726.3,103.2 L751.9,105.7 L773.7,108.9 L792.6,112.8 L809.3,117.6 L824.2,123.0 L837.7,129.3 L849.8,136.4 L860.8,144.4 L870.7,153.3 L879.6,163.2 L887.6,174.2 L894.7,186.3 L901.0,199.8 L906.4,214.7 L911.2,231.4 L915.1,250.3 L918.3,272.1 L920.8,297.7 L922.6,329.5 L923.6,373.6Z"/>
+    <clipPath id="clip"><use href="#shape"/></clipPath>
+
+    <!-- Graphite surface, lighter at the top -->
+    <linearGradient id="surface" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3A3C43"/>
+      <stop offset="0.45" stop-color="#202126"/>
+      <stop offset="1" stop-color="#0F1013"/>
+    </linearGradient>
+
+    <!-- Soft rim light along the top edge -->
+    <linearGradient id="rim" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="0.3" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.08"/>
+    </linearGradient>
+
+    <!-- Amber wash behind the eye line -->
+    <radialGradient id="wash" cx="512" cy="330" r="430" gradientUnits="userSpaceOnUse" gradientTransform="translate(0 132) scale(1 0.6)">
+      <stop offset="0" stop-color="#FFB224" stop-opacity="0.11"/>
+      <stop offset="1" stop-color="#FFB224" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="amber" x1="0" y1="290" x2="0" y2="366" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFC24D"/>
+      <stop offset="1" stop-color="#FFA90F"/>
+    </linearGradient>
+
+    <filter id="shadow" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="14"/>
+      <feOffset dy="14"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.34"/></feComponentTransfer>
+    </filter>
+    <filter id="glow" x="100" y="180" width="824" height="300" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="20"/>
+    </filter>
+  </defs>
+
+  <!-- Drop shadow, kept inside the canvas -->
+  <use href="#shape" filter="url(#shadow)"/>
+
+  <!-- Body -->
+  <use href="#shape" fill="url(#surface)"/>
+
+  <g clip-path="url(#clip)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#wash)"/>
+
+    <!-- The notch, hanging from the top edge -->
+    <path d="M352,96 H672 V100 Q654,100 654,118 V150 Q654,186 618,186 H406 Q370,186 370,150 V118 Q370,100 352,100 Z" fill="#000000"/>
+
+    <!-- Script lines: the eye line in amber, the rest fading with distance -->
+    <rect x="252" y="290" width="520" height="76" rx="38" fill="#FFB224" opacity="0.45" filter="url(#glow)"/>
+    <rect x="252" y="290" width="520" height="76" rx="38" fill="url(#amber)"/>
+    <rect x="232" y="440" width="560" height="60" rx="30" fill="#FFFFFF" opacity="0.9"/>
+    <rect x="292" y="570" width="440" height="60" rx="30" fill="#FFFFFF" opacity="0.48"/>
+    <rect x="262" y="700" width="500" height="60" rx="30" fill="#FFFFFF" opacity="0.2"/>
+
+    <!-- Inner highlight -->
+    <use href="#shape" fill="none" stroke="url(#rim)" stroke-width="6"/>
+  </g>
+</svg>

@@ -1,0 +1,278 @@
+import EyelineCore
+import SwiftUI
+
+/// SwiftUI wrapper around the scrolling text view.
+struct PrompterText: NSViewRepresentable {
+    let document: ScriptDocument
+    let style: PrompterStyle
+    let engine: PrompterEngine
+
+    func makeNSView(context: Context) -> PrompterTextView {
+        let view = PrompterTextView()
+        view.configure(document: document, style: style, engine: engine)
+        return view
+    }
+
+    func updateNSView(_ view: PrompterTextView, context: Context) {
+        view.configure(document: document, style: style, engine: engine)
+    }
+
+    static func dismantleNSView(_ view: PrompterTextView, coordinator: ()) {
+        view.tearDown()
+    }
+}
+
+extension View {
+    /// Flips chrome for teleprompter glass. The script text flips itself when drawing.
+    func mirrored(_ on: Bool) -> some View {
+        scaleEffect(x: on ? -1 : 1, y: 1)
+    }
+}
+
+/// Elapsed time, with the target from the script's frontmatter when there is one.
+struct ElapsedLabel: View {
+    let status: PrompterStatus
+    let target: Double?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: status.isPlaying ? "play.fill" : "pause.fill")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(status.isPlaying ? Theme.amber : .white.opacity(0.5))
+            Text(TimeFormat.clock(status.elapsed))
+                .foregroundStyle(.white.opacity(0.92))
+            if let target {
+                Text("/ \(TimeFormat.clock(target))")
+                    .foregroundStyle(.white.opacity(0.45))
+            }
+        }
+        .monospacedDigit()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Elapsed \(TimeFormat.spoken(status.elapsed))" + (status.isPlaying ? ", playing" : ", paused"))
+    }
+}
+
+struct RemainingLabel: View {
+    let status: PrompterStatus
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("\(Int(status.wpm)) wpm")
+                .foregroundStyle(.white.opacity(0.45))
+            Text("−" + TimeFormat.clock(status.remaining))
+                .foregroundStyle(.white.opacity(0.92))
+        }
+        .monospacedDigit()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(Int(status.wpm)) words per minute, \(TimeFormat.spoken(status.remaining)) remaining")
+    }
+}
+
+/// "Next: Slide 4 — …", or what the prompter is waiting for.
+struct NextCueLabel: View {
+    let status: PrompterStatus
+    var resumeHint: String?
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if status.finished {
+                Text("End of script").foregroundStyle(.white.opacity(0.6))
+            } else if status.pausedAtCue {
+                Image(systemName: "pause.circle.fill").foregroundStyle(Theme.amber)
+                Text(resumeHint.map { "Paused at cue · \($0) to continue" } ?? "Paused at cue")
+                    .foregroundStyle(.white.opacity(0.8))
+            } else if let next = status.nextCue {
+                Text("Next").foregroundStyle(.white.opacity(0.4))
+                Text(next).foregroundStyle(Theme.amber.opacity(0.95))
+            } else {
+                Text("No more cues").foregroundStyle(.white.opacity(0.35))
+            }
+        }
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct ProgressLine: View {
+    let progress: Double
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Rectangle().fill(.white.opacity(0.10))
+                Rectangle().fill(Theme.amber)
+                    .frame(width: geometry.size.width * progress)
+            }
+        }
+        .frame(height: 2)
+        .accessibilityElement()
+        .accessibilityLabel("Progress")
+        .accessibilityValue("\(Int(progress * 100)) percent")
+    }
+}
+
+struct CountdownOverlay: View {
+    let value: Int?
+
+    var body: some View {
+        ZStack {
+            if let value {
+                Text("\(value)")
+                    .font(.system(size: 64, weight: .heavy, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.amber)
+                    .frame(width: 110, height: 110)
+                    .background(.black.opacity(0.82), in: Circle())
+                    .overlay(Circle().stroke(Theme.amber.opacity(0.35), lineWidth: 1.5))
+                    .id(value)
+                    .transition(.scale(scale: 1.25).combined(with: .opacity))
+                    .accessibilityLabel("Starting in \(value)")
+            }
+        }
+        .animation(.easeOut(duration: 0.22), value: value)
+        .allowsHitTesting(false)
+    }
+}
+
+/// The floating and full-screen surfaces: a slim status row, the script, a progress line.
+struct PanelSurface: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var engine: PrompterEngine
+    let mode: PrompterMode
+
+    var body: some View {
+        let status = engine.status
+        let mirror = model.prefs.mirror
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                ElapsedLabel(status: status, target: model.document.metadata.targetSeconds)
+                Spacer(minLength: 8)
+                NextCueLabel(status: status, resumeHint: model.prefs.combo(for: .playPause)?.display)
+                Spacer(minLength: 8)
+                RemainingLabel(status: status)
+            }
+            .font(.system(size: mode == .fullScreen ? 15 : 11.5, weight: .semibold, design: .rounded))
+            .padding(.horizontal, mode == .fullScreen ? 28 : 14)
+            .frame(height: mode == .fullScreen ? 44 : 28)
+            .mirrored(mirror)
+
+            PrompterText(document: model.document, style: model.style(for: mode), engine: engine)
+                .overlay(CountdownOverlay(value: status.countdown))
+
+            ProgressLine(progress: status.progress)
+                .padding(.horizontal, mode == .fullScreen ? 28 : 16)
+                .padding(.bottom, mode == .fullScreen ? 16 : 9)
+                .mirrored(mirror)
+        }
+        .background(mode == .fullScreen ? Color.black : Color.clear)
+        .ignoresSafeArea()
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+// MARK: Notch
+
+/// The camera housing's silhouette: flared where it meets the top edge of the screen,
+/// rounded at the bottom.
+nonisolated struct NotchShape: Shape {
+    var flare: CGFloat = 8
+    var cornerRadius: CGFloat = 24
+
+    func path(in rect: CGRect) -> Path {
+        let flare = min(flare, rect.width / 4)
+        let radius = min(cornerRadius, (rect.width - flare * 2) / 2, rect.height / 2)
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addQuadCurve(to: CGPoint(x: rect.minX + flare, y: rect.minY + flare),
+                          control: CGPoint(x: rect.minX + flare, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.minX + flare, y: rect.maxY - radius))
+        path.addQuadCurve(to: CGPoint(x: rect.minX + flare + radius, y: rect.maxY),
+                          control: CGPoint(x: rect.minX + flare, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.maxX - flare - radius, y: rect.maxY))
+        path.addQuadCurve(to: CGPoint(x: rect.maxX - flare, y: rect.maxY - radius),
+                          control: CGPoint(x: rect.maxX - flare, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.maxX - flare, y: rect.minY + flare))
+        path.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY),
+                          control: CGPoint(x: rect.maxX - flare, y: rect.minY))
+        path.closeSubpath()
+        return path
+    }
+}
+
+final class NotchState: ObservableObject {
+    @Published var expanded = false
+    @Published var notch = NotchGeometry(hasNotch: false, size: CGSize(width: 200, height: 32))
+    /// Size of the expanded island, flares included.
+    @Published var size = CGSize(width: 560, height: 300)
+
+    static let flare: CGFloat = 8
+}
+
+/// The island that grows out of the notch.
+struct NotchSurface: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var engine: PrompterEngine
+    @ObservedObject var state: NotchState
+
+    var body: some View {
+        let expanded = state.expanded
+        let collapsed = CGSize(width: state.notch.size.width + NotchState.flare * 2, height: state.notch.size.height)
+        let shapeSize = expanded ? state.size : collapsed
+
+        ZStack(alignment: .top) {
+            NotchShape(flare: NotchState.flare, cornerRadius: expanded ? 26 : 10)
+                .fill(.black)
+                .frame(width: shapeSize.width, height: shapeSize.height)
+                .shadow(color: .black.opacity(expanded ? 0.5 : 0), radius: 16, y: 6)
+
+            content
+                .frame(width: state.size.width, height: state.size.height)
+                .mask(alignment: .top) {
+                    NotchShape(flare: NotchState.flare, cornerRadius: expanded ? 26 : 10)
+                        .frame(width: shapeSize.width, height: shapeSize.height)
+                }
+                .opacity(expanded ? 1 : 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .ignoresSafeArea()
+        .environment(\.colorScheme, .dark)
+    }
+
+    private var content: some View {
+        let status = engine.status
+        let mirror = model.prefs.mirror
+        return VStack(spacing: 0) {
+            // The strip level with the camera: status sits in the "ears" either side of it.
+            HStack(spacing: 0) {
+                ElapsedLabel(status: status, target: model.document.metadata.targetSeconds)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Color.clear.frame(width: state.notch.size.width + 12)
+                RemainingLabel(status: status)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .font(.system(size: 11, weight: .semibold, design: .rounded))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .padding(.horizontal, 12)
+            .frame(height: state.notch.size.height)
+            .mirrored(mirror)
+
+            PrompterText(document: model.document, style: model.style(for: .notch), engine: engine)
+                .overlay(CountdownOverlay(value: status.countdown).scaleEffect(0.8))
+
+            NextCueLabel(status: status, resumeHint: model.prefs.combo(for: .playPause)?.display)
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .padding(.horizontal, 18)
+                .frame(height: 22)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .mirrored(mirror)
+
+            ProgressLine(progress: status.progress)
+                .padding(.horizontal, 26)
+                .padding(.bottom, 9)
+                .mirrored(mirror)
+        }
+        .padding(.horizontal, NotchState.flare)
+    }
+}
