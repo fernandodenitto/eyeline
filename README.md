@@ -1,12 +1,79 @@
-# Eyeline
+<p align="center">
+  <img src="docs/images/icon.png" width="128" height="128" alt="Eyeline icon">
+</p>
 
-**The teleprompter that lives under your camera.**
+<h1 align="center">Eyeline</h1>
+
+<p align="center"><strong>The teleprompter that lives under your camera.</strong></p>
+
+<p align="center">
+  <a href="https://github.com/fernandodenitto/eyeline/releases/latest"><img src="https://img.shields.io/github/v/release/fernandodenitto/eyeline?label=download&color=FFB224" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/macOS-26%2B-black" alt="macOS 26 or later">
+  <img src="https://img.shields.io/badge/Swift-6.2-orange" alt="Swift 6.2">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT licence"></a>
+</p>
+
+<p align="center">
+  <img src="docs/images/notch.png" width="656" alt="The Eyeline prompter hanging from the top of the screen, with its hover controls">
+</p>
 
 Eyeline is a native macOS teleprompter for people who record lessons with a screen
 recorder and a webcam. It scrolls your Markdown script in a narrow column that grows out
 of the MacBook notch, so your eyes stay on the lens while your slides or browser stay in
 front. On a display without a notch it draws the same island at the top centre, and it
 also works as an ordinary floating window or full screen.
+
+- **Under the camera.** A notch island, a floating panel or full screen, left out of
+  screen recordings.
+- **Paced by words or by your voice.** A steady speed in words per minute, or on-device
+  speech recognition that follows what you say.
+- **Plain Markdown.** Your notes are the script; slide and screen cues are picked out.
+- **Scriptable.** Global shortcuts, a menu bar remote and an MCP server for agents.
+- **Private.** No network connections, no analytics, no third-party dependencies.
+
+**Contents:** [Install](#install) · [Screenshots](#screenshots) · [Features](#features) ·
+[Shortcuts](#shortcuts) · [Script format](#script-format) · [Voice pacing](#voice-pacing) ·
+[Agents (MCP)](#agents-mcp) · [Build from source](#build-from-source) ·
+[Privacy](#privacy) · [Known limitations](#known-limitations) · [Licence](#licence)
+
+## Install
+
+Requires **macOS 26 or later**, on Apple silicon or Intel.
+
+1. Download `Eyeline-1.2.0.dmg` from the
+   [latest release](https://github.com/fernandodenitto/eyeline/releases/latest).
+2. Open it and drag **Eyeline** onto **Applications**.
+3. Open Eyeline. The app is not notarised by Apple, so the first time macOS refuses with
+   "Apple could not verify…". Click **Done**, go to **System Settings ▸ Privacy &
+   Security**, scroll to the message about Eyeline and click **Open Anyway**. This is
+   needed once.
+
+If you prefer the terminal, this does the same as step 3:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Eyeline.app
+```
+
+Eyeline opens with a sample script: press play and read it. Then open your own Markdown
+file or a folder of lessons. The only permission it ever asks for is the microphone, and
+only if you choose a voice pacing mode.
+
+To build it yourself instead, see [Build from source](#build-from-source).
+
+## Screenshots
+
+The main window: the library on the left, a live preview of the prompter, and every
+setting in the inspector.
+
+<p align="center">
+  <img src="docs/images/main-window.png" width="820" alt="Eyeline main window with a course library, the script preview and the inspector">
+</p>
+
+The floating prompter, with the hover controls showing.
+
+<p align="center">
+  <img src="docs/images/floating.png" width="760" alt="The floating prompter panel">
+</p>
 
 ## Features
 
@@ -68,7 +135,7 @@ Eyeline never starts scrolling by itself: after a launch it is paused, wherever 
 off. Only `--play` on the command line starts playback at launch. Every play and pause is
 logged with what asked for it (`log stream --predicate 'subsystem == "app.eyeline.Eyeline"' --info`).
 
-## Build
+## Build from source
 
 Requirements: macOS 26 or later (the interface uses Liquid Glass, which starts there),
 Swift 6.2 or later. The Xcode Command Line Tools are
@@ -80,7 +147,12 @@ open build/Eyeline.app
 swift test                    # parser, scroll-timing, voice aligner and MCP protocol tests
 ./Scripts/mcp-e2e.sh          # drives the built app through its MCP server and checks it reacted
 ./Scripts/voice-e2e.sh        # synthetic speech through the recogniser and the aligner (see Voice pacing)
+./Scripts/make-dmg.sh         # universal build packed into dist/Eyeline-<version>.dmg
 ```
+
+`build-app.sh` builds for the Mac it runs on; set `EYELINE_UNIVERSAL=1` for Apple silicon
+and Intel in one binary, `EYELINE_VERSION` for the version number and `EYELINE_APP` for
+another output path.
 
 With only the Command Line Tools installed, `swift test` sometimes fails to build with
 "plugin for module 'TestingMacros' not found". It is intermittent and unrelated to the
@@ -235,8 +307,8 @@ with a button that opens System Settings ▸ Privacy & Security ▸ Microphone. 
 text for it is in the app in case another version does.
 
 The app is ad-hoc signed. Its signature changes with every build, and macOS ties privacy
-permissions to the signature, so **after each `./Scripts/build-app.sh` macOS may ask for
-the microphone again**, or show Eyeline as allowed in System Settings while still
+permissions to the signature, so **after each `./Scripts/build-app.sh`, or after installing
+a newer release, macOS may ask for the microphone again**, or show Eyeline as allowed in System Settings while still
 refusing it. If that happens, remove the stale entry and answer the prompt again:
 
 ```sh
@@ -436,6 +508,10 @@ Preferences, recorded marks and reading positions live in `UserDefaults`
 - Words inside a block are assumed to be evenly spread over its height. The pace is exact
   per paragraph, approximate within one.
 - Tables are flattened to one line per row.
-- The app is ad-hoc signed and not notarised: it runs on the Mac that built it; elsewhere
-  Gatekeeper will ask.
-- No licence has been chosen yet.
+- The app is ad-hoc signed and not notarised: on a Mac that did not build it, Gatekeeper
+  has to be told once to open it (see [Install](#install)).
+- The Intel half of the universal build compiles but has not been run on an Intel Mac.
+
+## Licence
+
+[MIT](LICENSE) © 2026 Fernando De Nitto

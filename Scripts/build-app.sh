@@ -7,12 +7,17 @@ cd "$ROOT"
 
 VERSION="${EYELINE_VERSION:-1.2.0}"
 BUILD_NUMBER="${EYELINE_BUILD:-1}"
-APP="$ROOT/build/Eyeline.app"
+# EYELINE_APP: where to put the bundle. EYELINE_UNIVERSAL=1: build for Apple silicon and Intel.
+APP="${EYELINE_APP:-$ROOT/build/Eyeline.app}"
+ARCHS=()
+if [ "${EYELINE_UNIVERSAL:-0}" = "1" ]; then
+    ARCHS=(--arch arm64 --arch x86_64)
+fi
 
-echo "▸ Compiling (release)"
-swift build -c release --product Eyeline
-swift build -c release --product eyeline-mcp
-BIN_DIR="$(swift build -c release --show-bin-path)"
+echo "▸ Compiling (release${ARCHS:+, universal})"
+swift build -c release ${ARCHS[@]+"${ARCHS[@]}"} --product Eyeline
+swift build -c release ${ARCHS[@]+"${ARCHS[@]}"} --product eyeline-mcp
+BIN_DIR="$(swift build -c release ${ARCHS[@]+"${ARCHS[@]}"} --show-bin-path)"
 
 echo "▸ Assembling $APP"
 rm -rf "$APP"
